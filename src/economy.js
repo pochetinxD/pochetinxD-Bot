@@ -41,7 +41,7 @@ function guardar(e) {
 }
 
 function usuario(e, numero) {
-  if (!e.users[numero]) {
+  if (!Object.hasOwn(e.users, numero)) {
     e.users[numero] = { coins: config.START_COINS, lastDaily: 0, lastWork: 0, inventario: {} };
   }
   if (!e.users[numero].inventario) e.users[numero].inventario = {};
@@ -151,7 +151,7 @@ function slot(numero, apuestaRaw) {
 
 function givecoins(de, para, cantidadRaw) {
   const cantidad = parseInt(cantidadRaw, 10);
-  if (!para) return '¿A quién le doy? Menciona a alguien o responde su mensaje. Ejemplo: `!givecoins @usuario 100`.';
+  if (!para || !/^\d{5,20}$/.test(String(para))) return '¿A quién le doy? Menciona a alguien o responde su mensaje. Ejemplo: `!givecoins @usuario 100`.';
   if (!cantidadRaw || isNaN(cantidad) || cantidad <= 0) return 'Pon una cantidad válida. Ejemplo: `!givecoins @usuario 100`.';
   if (cantidad > config.GIVE_MAX) return `No puedes dar más de ${config.GIVE_MAX} monedas de un jalón.`;
   if (de === para) return 'No te puedes dar monedas a ti mismo, we.';

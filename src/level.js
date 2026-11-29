@@ -28,7 +28,7 @@ function guardar(e) {
 }
 
 function usuario(e, numero) {
-  if (!e.users[numero]) e.users[numero] = { xp: 0, level: 0, msgs: 0 };
+  if (!Object.hasOwn(e.users, numero)) e.users[numero] = { xp: 0, level: 0, msgs: 0 };
   return e.users[numero];
 }
 

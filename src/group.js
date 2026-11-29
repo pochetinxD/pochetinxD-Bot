@@ -34,10 +34,21 @@ function numeroDe(jid) {
 
 // Saca el objetivo de un comando: mensaje citado, mención o número escrito.
 // Ejemplo: !kick respondiendo un mensaje, !kick @usuario, !kick 5215512345678
+// Un JID válido tiene número solo de dígitos antes del @. Lo demás
+// ("__proto__", "constructor"...) puede venir de un cliente modificado
+// y contaminaría los objetos de data/*.json, así que se descarta.
+function jidSeguro(jid) {
+  if (typeof jid !== 'string') return null;
+  const num = jid.split('@')[0].split(':')[0];
+  return /^\d{5,20}$/.test(num) ? jid : null;
+}
+
 function objetivo(msg, args = []) {
   const ctx = msg?.message?.extendedTextMessage?.contextInfo;
-  if (ctx?.participant) return ctx.participant;
-  if (ctx?.mentionedJid?.length) return ctx.mentionedJid[0];
+  const citado = jidSeguro(ctx?.participant);
+  if (citado) return citado;
+  const mencionado = jidSeguro(ctx?.mentionedJid?.[0]);
+  if (mencionado) return mencionado;
   const num = (args[0] || '').replace(/\D/g, '');
   if (num.length >= 7) return `${num}@s.whatsapp.net`;
   return null;

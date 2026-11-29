@@ -31,7 +31,7 @@ function guardar(e) {
 }
 
 function usuario(e, numero) {
-  if (!e.users[numero]) e.users[numero] = { lastRoll: 0, lastWaifu: null, harem: [] };
+  if (!Object.hasOwn(e.users, numero)) e.users[numero] = { lastRoll: 0, lastWaifu: null, harem: [] };
   return e.users[numero];
 }
 

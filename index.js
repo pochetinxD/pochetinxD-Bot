@@ -27,7 +27,7 @@ const path = require('node:path');
 const http = require('node:http');
 
 const config = require('./config');
-const { revisarMensaje, extraerTexto, delayHumano } = require('./src/antispam');
+const { revisarMensaje, extraerTexto, delayHumano, desenvolverMensaje } = require('./src/antispam');
 const { procesarComando } = require('./src/commands');
 // Módulos locales: XP, AFK y antilink (todo en data/, sin APIs).
 const nivelMod = require('./src/level');
@@ -217,6 +217,9 @@ async function conectar() {
         // Ignorar mensajes de estado / broadcast.
         if (msg.key.remoteJid === 'status@broadcast') continue;
         if (!msg.message) continue;
+        // Mensajes temporales / ver una vez: se desenvuelven una sola vez aquí
+        // para que texto, menciones y citas funcionen igual en todos los módulos.
+        msg.message = desenvolverMensaje(msg.message);
 
         const jid = msg.key.remoteJid;
         const isGroup = jid.endsWith('@g.us');
@@ -267,6 +270,10 @@ async function conectar() {
           } catch { /* si falla, se trata como no-admin */ }
         }
 
+        // 0) BLOCKLIST siempre vale, aunque ANTISPAM_ENABLED=false
+        // (antes solo se revisaba dentro del antispam).
+        if (!esDueno && config.BLOCKLIST.some((n) => mismaIdentidad(sender, n))) continue;
+
         // 1) ANTISPAM PRIMERO — si no pasa, no se procesa.
         // Con ANTISPAM_ENABLED=false se salta la revisión completa.
         if (config.ANTISPAM_ENABLED) {
@@ -284,8 +291,10 @@ async function conectar() {
 
         // 1b) ANTILINK (solo grupos): si está activado y un no-admin manda
         // un link, se borra el mensaje y se le avisa. No se procesa nada más.
-        if (antilinkActivo && tieneLink(textoCrudo)) {
-          try { await sock.sendMessage(jid, { delete: msg.key }); } catch { /* sin admin no se puede borrar */ }
+        // Los admins pueden mandar links, y solo se actúa si el bot es admin
+        // (sin admin no puede borrar: antes avisaba igual sin borrar nada).
+        if (antilinkActivo && !isAdmin && isBotAdmin && tieneLink(textoCrudo)) {
+          try { await sock.sendMessage(jid, { delete: msg.key }); } catch { /* mejor esfuerzo */ }
           await delayHumano();
           await sock.sendMessage(jid, { text: '⚠️ En este grupo el antilink está activado, we. Nada de links.' }, { quoted: msg });
           continue;

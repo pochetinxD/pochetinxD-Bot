@@ -156,13 +156,31 @@ function logEvento(tipo, jid, detalle) {
 }
 
 // Extrae el texto de un mensaje de Baileys (varios formatos).
+// Los grupos con mensajes temporales (y los "ver una vez") mandan el
+// contenido envuelto: { ephemeralMessage: { message: {...} } }. Sin
+// desenvolverlo, extraerTexto() devolvía '' y los comandos se ignoraban.
+function desenvolverMensaje(m) {
+  let actual = m || {};
+  for (let i = 0; i < 4; i++) {
+    const interno =
+      actual.ephemeralMessage?.message ||
+      actual.viewOnceMessage?.message ||
+      actual.viewOnceMessageV2?.message ||
+      actual.documentWithCaptionMessage?.message;
+    if (!interno) break;
+    actual = interno;
+  }
+  return actual;
+}
+
 function extraerTexto(msg) {
-  const m = msg.message || {};
+  const m = desenvolverMensaje(msg.message);
   return (
     m.conversation ||
     m.extendedTextMessage?.text ||
     m.imageMessage?.caption ||
     m.videoMessage?.caption ||
+    m.documentMessage?.caption ||
     ''
   ).trim();
 }
@@ -446,6 +464,7 @@ function resetStats() {
 }
 
 module.exports = {
+  desenvolverMensaje,
   revisarMensaje,
   extraerTexto,
   esReenviado,

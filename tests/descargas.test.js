@@ -48,3 +48,28 @@ describe('descargas: descargarVideo rechaza sin bajar nada', () => {
     );
   });
 });
+
+describe('descargas: no se deja engañar por links con el dominio escondido', () => {
+  it('rechaza el dominio en la ruta, en la query o como subdominio ajeno', () => {
+    assert.equal(detectarPlataforma('https://evil.com/x?youtube.com'), null);
+    assert.equal(detectarPlataforma('https://evil.com/youtube.com/watch'), null);
+    assert.equal(detectarPlataforma('https://youtube.com.evil.io/'), null);
+    assert.equal(detectarPlataforma('https://notyoutube.com/'), null);
+    assert.equal(detectarPlataforma('http://169.254.169.254/latest/?tiktok.com'), null);
+  });
+
+  it('rechaza opciones de yt-dlp, file:// y links con usuario:clave', () => {
+    assert.equal(esUrlVideo('--exec=id;youtube.com'), false);
+    assert.equal(esUrlVideo('file:///etc/passwd#youtube.com'), false);
+    assert.equal(esUrlVideo('https://user:pass@youtube.com/watch?v=x'), false);
+  });
+
+  it('acepta subdominios legítimos', () => {
+    assert.equal(detectarPlataforma('https://m.youtube.com/watch?v=x').id, 'youtube');
+    assert.equal(detectarPlataforma('https://vm.tiktok.com/abc/').id, 'tiktok');
+  });
+
+  it('descargarVideo rechaza antes de llamar a yt-dlp', async () => {
+    await assert.rejects(descargarVideo('https://evil.com/?x=youtube.com'), /no es de TikTok/);
+  });
+});

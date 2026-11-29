@@ -24,20 +24,20 @@ function numeroDe(jid) {
 
 function ponerAfk(numero, motivo) {
   const e = estado();
-  e.users[numero] = { motivo: motivo || 'sin motivo', desde: Date.now() };
+  e.users[numero] = { motivo: String(motivo || 'sin motivo').slice(0, 200), desde: Date.now() };
   guardar(e);
 }
 
 function quitarAfk(numero) {
   const e = estado();
-  if (!e.users[numero]) return false;
+  if (!Object.hasOwn(e.users, numero)) return false;
   delete e.users[numero];
   guardar(e);
   return true;
 }
 
 function estaAfk(numero) {
-  return !!estado().users[numero];
+  return Object.hasOwn(estado().users, numero);
 }
 
 // Dada una lista de JIDs mencionados, devuelve los que están AFK.
@@ -46,7 +46,8 @@ function revisarMenciones(jids = []) {
   return jids
     .map(jid => {
       const numero = numeroDe(jid);
-      const reg = e.users[numero];
+      // hasOwn: "@constructor" o "@__proto__" no son usuarios AFK.
+      const reg = Object.hasOwn(e.users, numero) ? e.users[numero] : null;
       return reg ? { numero, motivo: reg.motivo } : null;
     })
     .filter(Boolean);

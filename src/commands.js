@@ -379,7 +379,7 @@ async function procesarComando(texto, ctx = {}) {
       const objetivoJid = grupo.objetivo(ctx.msg, args);
       if (!objetivoJid) return '¿A quién le pongo aviso? Responde su mensaje, menciónalo o pon su número.';
       const numObj = numeroDe(objetivoJid);
-      let motivo = args.join(' ').replace(new RegExp(`@?${numObj}`), '').trim();
+      let motivo = args.join(' ').replace(new RegExp(`@?${numObj.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), '').trim();
       if (!motivo) motivo = 'sin motivo';
       return grupo.advertir(ctx, objetivoJid, motivo);
     }

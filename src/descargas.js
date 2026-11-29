@@ -29,30 +29,41 @@ const os = require('node:os');
 
 const config = require('../config');
 
-// Plataformas que se aceptan (el link tiene que ser de una).
+// Plataformas que se aceptan. Se compara el HOST del link (no el
+// texto completo): "https://evil.com/?x=youtube.com" NO cuenta.
+// Un host vale si es el dominio o un subdominio (www., m., vm.).
 const PLATAFORMAS = [
-  { id: 'youtube', nombre: 'YouTube', regex: /(?:youtube\.com|youtu\.be)/i },
-  { id: 'tiktok', nombre: 'TikTok', regex: /tiktok\.com/i },
-  { id: 'instagram', nombre: 'Instagram', regex: /instagram\.com/i },
-  { id: 'facebook', nombre: 'Facebook', regex: /(?:facebook\.com|fb\.watch)/i },
+  { id: 'youtube', nombre: 'YouTube', dominios: ['youtube.com', 'youtu.be'] },
+  { id: 'tiktok', nombre: 'TikTok', dominios: ['tiktok.com'] },
+  { id: 'instagram', nombre: 'Instagram', dominios: ['instagram.com'] },
+  { id: 'facebook', nombre: 'Facebook', dominios: ['facebook.com', 'fb.watch'] },
 ];
 
-function detectarPlataforma(url) {
+// Devuelve el host en minúsculas si es un http(s) sin usuario:clave,
+// o null si no es un link web válido (así "--exec=..." o "file://" no pasan).
+function hostDe(url) {
   if (typeof url !== 'string') return null;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (u.username || u.password) return null;
+    return u.hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function detectarPlataforma(url) {
+  const host = hostDe(url);
+  if (!host) return null;
   for (const p of PLATAFORMAS) {
-    if (p.regex.test(url)) return p;
+    if (p.dominios.some((d) => host === d || host.endsWith('.' + d))) return p;
   }
   return null;
 }
 
 // ¿Es un link válido de una plataforma soportada?
 function esUrlVideo(url) {
-  try {
-    const u = new URL(url);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-  } catch {
-    return false;
-  }
   return detectarPlataforma(url) !== null;
 }
 
@@ -92,7 +103,7 @@ function correrYtDlp(args, timeoutMs) {
  */
 async function descargarVideo(url, opciones = {}) {
   const plataforma = detectarPlataforma(url);
-  if (!plataforma) {
+  if (!plataforma || !esUrlVideo(url)) {
     throw new Error('Ese link no es de TikTok, YouTube, Instagram o Facebook.');
   }
   if (descargasActivas >= maxSimultaneas()) {
@@ -102,19 +113,25 @@ async function descargarVideo(url, opciones = {}) {
   const timeoutMs = opciones.timeoutMs || config.DESCARGA_TIMEOUT_MS || 180000;
 
   descargasActivas++;
-  // Carpeta temporal única por descarga (se borra junto al archivo).
-  const dirTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pochetinxd-dl-'));
+  let dirTmp = null;
   try {
+    // Carpeta temporal única por descarga (se borra junto al archivo).
+    // Va dentro del try: si falla, el finally igual baja el contador.
+    dirTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pochetinxd-dl-'));
     const args = [
       '-f', 'best[height<=720]/best',
       '--no-playlist',
       '--no-warnings',
+      // Corta la descarga si pasa del máximo (antes se bajaba todo y
+      // recién después se revisaba el tamaño).
+      '--max-filesize', `${maxMB}M`,
       '-o', path.join(dirTmp, 'video.%(ext)s'),
     ];
     // Cookies opcionales para TikTok/IG/FB que piden login.
     const cookies = config.COOKIES_FILE || './cookies.txt';
     if (cookies && fs.existsSync(cookies)) args.push('--cookies', cookies);
-    args.push(url);
+    // '--' evita que un link raro se interprete como opción de yt-dlp.
+    args.push('--', url);
 
     await correrYtDlp(args, timeoutMs);
 
@@ -136,7 +153,9 @@ async function descargarVideo(url, opciones = {}) {
     return { ruta, plataforma, tamanoMB, extension: path.extname(ruta).slice(1) || 'mp4' };
   } catch (err) {
     // Limpieza: no dejar basura si falló a la mitad.
-    try { fs.rmSync(dirTmp, { recursive: true, force: true }); } catch { /* mejor esfuerzo */ }
+    if (dirTmp) {
+      try { fs.rmSync(dirTmp, { recursive: true, force: true }); } catch { /* mejor esfuerzo */ }
+    }
     throw err;
   } finally {
     descargasActivas--;
