@@ -22,6 +22,7 @@ const gacha = require('./gacha');
 const nivel = require('./level');
 const afk = require('./afk');
 const grupo = require('./group');
+const respaldo = require('./respaldo');
 
 const PREFIX = config.PREFIX;
 
@@ -84,6 +85,8 @@ function menuTexto() {
     `${PREFIX}info — info del bot y del antispam`,
     `${PREFIX}status — estado del bot`,
     `${PREFIX}antispam — estado del antispam (solo dueño)`,
+    `${PREFIX}respaldo — mandar respaldo de datos a tu chat (solo dueño)`,
+    `${PREFIX}restaurar — restaurar datos desde el archivo (solo dueño)`,
     '',
     `📢 *Canal: ${config.CHANNEL_NAME}*`,
     config.CHANNEL_URL,
@@ -249,6 +252,46 @@ async function procesarComando(texto, ctx = {}) {
         '',
         `Usa ${PREFIX}antispam reset para limpiar stats.`,
       ].join('\n');
+    }
+
+    // ---- Respaldo (solo dueño) ----
+    // El bot vive en hosts que borran el disco (Render gratis):
+    // !respaldo manda los datos a su propio chat y !restaurar los
+    // devuelve. La sesión (auth_info/) NO se respalda nunca.
+    case 'respaldo': {
+      if (!esDueno) return 'Ese comando es solo para el dueño, we.';
+      if (!ctx.sock) return 'Sin conexión a WhatsApp, no puedo hacer eso ahorita.';
+      const r = await respaldo.enviarRespaldo(ctx.sock, 'manual');
+      if (!r.ok) return `No pude mandar el respaldo, we. ${r.error}`;
+      return `💾 Respaldo enviado a tu chat (${r.nombre}, ${r.archivos} archivo(s)). Guárdalo: si el host borra los datos, se restauran con ${PREFIX}restaurar.`;
+    }
+
+    case 'restaurar': {
+      if (!esDueno) return 'Ese comando es solo para el dueño, we.';
+      if (!ctx.sock) return 'Sin conexión a WhatsApp, no puedo hacer eso ahorita.';
+      const doc = ctx.msg?.message?.documentMessage;
+      if (!doc) return `Para restaurar, mándame el archivo de respaldo con ${PREFIX}restaurar de caption, we.`;
+      const tamano = Number(doc.fileLength || 0);
+      if (tamano > respaldo.MAX_RESPALDO_BYTES) return 'Ese archivo pesa demasiado para ser un respaldo, we.';
+      let buf;
+      try {
+        buf = await ctx.sock.downloadMediaMessage(ctx.msg);
+      } catch (err) {
+        return `No pude bajar el archivo, we (${err.message}). Mándalo de nuevo.`;
+      }
+      if (!buf || !buf.length) return 'El archivo llegó vacío, we. Mándalo de nuevo.';
+      // fileLength lo declara quien manda el mensaje (se puede mentir):
+      // se revisa también el tamaño real ya descargado.
+      if (buf.length > respaldo.MAX_RESPALDO_BYTES) return 'Ese archivo pesa demasiado para ser un respaldo, we.';
+      let obj;
+      try {
+        obj = JSON.parse(buf.toString('utf8'));
+      } catch {
+        return 'Ese archivo no es un respaldo válido (no es JSON), we.';
+      }
+      const r = respaldo.restaurarRespaldo(obj);
+      if (!r.ok) return `No se pudo restaurar, we. ${r.error}`;
+      return `✅ Restaurados ${r.archivos.length} archivo(s): ${r.archivos.join(', ')}. Los datos ya están de vuelta.`;
     }
 
     // ---- Economía ----

@@ -83,6 +83,8 @@ Cada mensaje que pasa el antispam da 5–15 XP. Al subir de nivel el bot te avis
 | `!status` | Estado: uptime y stats del antispam |
 | `!antispam` | Estado del antispam (solo dueño) |
 | `!antispam reset` | Limpia las stats (solo dueño) |
+| `!respaldo` | Manda un respaldo de los datos a tu chat (solo dueño) |
+| `!restaurar` | Restaura los datos desde el archivo (solo dueño, mándalo con este caption) |
 | `!dl <link>` | Baja el video de TikTok, YouTube, Instagram o Facebook y lo manda al chat |
 | `!canal` | Link del canal de WhatsApp |
 
@@ -94,6 +96,16 @@ Cada mensaje que pasa el antispam da 5–15 XP. Al subir de nivel el bot te avis
 - Máximo 720p y 100 MB por video (`DESCARGA_MAX_MB` en el `.env`). Si pesa más de 16 MB, se manda como documento en vez de video directo.
 - El archivo se borra después de mandarlo, para no llenar el disco.
 - Máximo 2 descargas a la vez. Ojo: TikTok, Instagram y Facebook a veces bloquean desde IPs de centro de datos o piden login; para eso se puede poner un archivo de cookies (formato Netscape) en `COOKIES_FILE`. YouTube normalmente jala sin cookies.
+
+### 💾 Respaldo (`!respaldo` / `!restaurar`)
+
+Para hosts sin disco persistente (como Render gratis), donde cada reinicio borra `data/`:
+
+- `!respaldo` (solo dueño): el bot se manda solo un archivo `respaldo-pochetinxd-*.json` a su propio chat, con monedas, niveles, gacha, AFK, avisos y antilink.
+- Automático: también se manda solo, el primer respaldo a los 10 min de conectar y luego cada 24 h (`RESPALDO_AUTO` / `RESPALDO_CADA_HORAS` en el `.env`, `RESPALDO_AUTO=false` lo apaga).
+- `!restaurar` (solo dueño): mándale el archivo de respaldo al bot con `!restaurar` de caption y los datos vuelven. El archivo se valida antes de tocar el disco (solo entran los 6 archivos de datos, nada de rutas raras).
+- La sesión (`auth_info/`) **nunca** se respalda: es la llave de tu WhatsApp. Si el host borra el disco, toca volver a vincular con código y luego restaurar los datos con `!restaurar`.
+- Ojo: el archivo de respaldo trae números de otras personas (monedas, niveles, avisos), así que es sensible: no lo reenvíes a nadie, es solo para tu chat.
 
 ## Host gratis 24/7 (Oracle Cloud)
 

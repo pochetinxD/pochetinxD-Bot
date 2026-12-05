@@ -37,6 +37,7 @@ const { obtenerMetaGrupo, mismaIdentidad, buscarParticipante } = require('./src/
 const { flushAll } = require('./src/store');
 const { borrarDescarga } = require('./src/descargas');
 const { pairingHabilitado, telefonoPairing, pedirCodigo } = require('./src/pairing');
+const { programarRespaldoAuto } = require('./src/respaldo');
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'silent' }); // LOG_LEVEL=warn en .env para diagnosticar
 
@@ -176,6 +177,9 @@ async function conectar() {
       intentosRecon = 0;
       if (temporizadorRecon) { clearTimeout(temporizadorRecon); temporizadorRecon = null; }
       console.log('✅ Conectado a WhatsApp. El bot ya está vivo.');
+      // Respaldo automático de datos a su propio chat (para hosts
+      // sin disco persistente). Solo se programa una vez por proceso.
+      programarRespaldoAuto(sock, config);
     }
 
     if (connection === 'close') {

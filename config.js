@@ -46,8 +46,16 @@ module.exports = {
   // Si HEALTH_PORT está puesto (ej. 3000), el bot levanta un
   // servidorcito que responde "ok". Sirve para que UptimeRobot
   // te avise si el bot se muere y para que Oracle vea tráfico.
-  // Si no se pone, no se levanta nada.
-  HEALTH_PORT: process.env.HEALTH_PORT ? Number(process.env.HEALTH_PORT) : 0,
+  // Si no se pone, se usa PORT (el que inyecta Render y otros
+  // hosts); si tampoco hay, no se levanta nada.
+  HEALTH_PORT: process.env.HEALTH_PORT
+    ? Number(process.env.HEALTH_PORT)
+    : (process.env.PORT ? Number(process.env.PORT) : 0),
+  // ---- Respaldo automático (para hosts sin disco persistente) ----
+  // El bot se manda solo un archivo con los datos a su propio chat.
+  // Prendido por defecto; apágalo con RESPALDO_AUTO=false.
+  RESPALDO_AUTO: process.env.RESPALDO_AUTO !== 'false',
+  RESPALDO_CADA_HORAS: Number(process.env.RESPALDO_CADA_HORAS || 24),
   // El canal se anuncia en el !menu y con el comando !canal.
   CHANNEL_NAME: process.env.CHANNEL_NAME || '𝕃𝕠𝕤 ℙ𝕒𝕡𝕦𝕤',
   CHANNEL_URL: (process.env.CHANNEL_URL || 'https://whatsapp.com/channel/0029VbC1EI1Chq6HzbDros3l').trim(),
