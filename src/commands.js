@@ -16,7 +16,7 @@
 
 const config = require('../config');
 const { getStats, resetStats } = require('./antispam');
-const { detectarPlataforma, descargarVideo, normalizarUrl, hayCupoDescarga } = require('./descargas');
+const { detectarPlataforma, descargarVideo, normalizarUrl, hayCupoDescarga, esBusqueda } = require('./descargas');
 const economia = require('./economy');
 const gacha = require('./gacha');
 const nivel = require('./level');
@@ -79,7 +79,7 @@ function menuTexto() {
     '',
     '🤖 *Bot*',
     `${PREFIX}ping — pong, para probar que ando vivo`,
-    `${PREFIX}dl <link> — bajar video de TikTok/YouTube/IG/FB`,
+    `${PREFIX}dl <link o búsqueda> — bajar video de TikTok/YouTube/IG/FB o buscar en YouTube`,
     `${PREFIX}help / ${PREFIX}menu — este menú`,
     `${PREFIX}canal — link del canal de WhatsApp`,
     `${PREFIX}info — info del bot y del antispam`,
@@ -195,36 +195,43 @@ async function procesarComando(texto, ctx = {}) {
     case 'dl':
     case 'descargar': {
       if (!config.DESCARGAS_ENABLED) return 'Las descargas están apagadas por el momento, we.';
-      if (!args[0]) return `Pásame el link, we. Ejemplo: ${PREFIX}dl https://www.tiktok.com/@alguien/video/123`;
-      const url = normalizarUrl(args[0]);
-      const plataforma = url && detectarPlataforma(url);
+      // Acepta link o texto libre: con texto busca en YouTube y
+      // baja el primer resultado (ytsearch1:).
+      const entrada = args.join(' ').trim();
+      if (!entrada) return `Pásame el link o lo que quieres buscar, we. Ejemplos: ${PREFIX}dl https://www.tiktok.com/@alguien/video/123 o ${PREFIX}dl doors soundtrack`;
+      const busq = esBusqueda(entrada);
+      const url = busq ? entrada : normalizarUrl(entrada);
+      const plataforma = busq ? { id: 'youtube', nombre: 'YouTube' } : (url && detectarPlataforma(url));
       if (!plataforma) return 'Ese link no es de TikTok, YouTube, Instagram o Facebook, we.';
       // El aviso sale solo si hay cupo: si no, el usuario vería
       // "Bajando..." y luego el rechazo.
       if (!hayCupoDescarga()) return 'Ya estoy bajando otros videos, we. Espérame tantito y vuelve a intentar.';
-      // Avisar que ya se está bajando: puede tardar hasta ~1 min
-      // y el usuario si no ve nada piensa que el bot se murió.
+      // Avisar que ya se está buscando/bajando: puede tardar hasta
+      // ~1 min y el usuario si no ve nada piensa que el bot se murió.
       if (ctx.sock && ctx.jid) {
-        try { await ctx.sock.sendMessage(ctx.jid, { text: `⏳ Bajando el video de ${plataforma.nombre}...` }, { quoted: ctx.msg }); } catch { /* mejor esfuerzo */ }
+        const aviso = busq ? `🔍 Buscando "${entrada}" en YouTube...` : `⏳ Bajando el video de ${plataforma.nombre}...`;
+        try { await ctx.sock.sendMessage(ctx.jid, { text: aviso }, { quoted: ctx.msg }); } catch { /* mejor esfuerzo */ }
       }
       let video;
       try {
-        video = await descargarVideo(url);
+        video = await descargarVideo(busq ? entrada : url);
       } catch (err) {
         return `No se pudo bajar, we. ${err.message}`;
       }
-      const texto = `📹 Video de ${plataforma.nombre} (${video.tamanoMB.toFixed(1)} MB)`;
+      const titulo = video.consulta
+        ? `📹 "${video.consulta}" de YouTube (${video.tamanoMB.toFixed(1)} MB)`
+        : `📹 Video de ${plataforma.nombre} (${video.tamanoMB.toFixed(1)} MB)`;
       // Como video directo solo entran mp4 de ~16 MB; más grande
       // o en otro formato va como documento (index.js lo manda
       // y borra el temporal).
       const limiteVideo = Number(config.VIDEO_MAX_MB_COMO_VIDEO) || 16;
       if (video.extension === 'mp4' && video.tamanoMB <= limiteVideo) {
-        return { video: video.ruta, text: texto };
+        return { video: video.ruta, text: titulo };
       }
       const motivo = video.extension !== 'mp4'
         ? `Viene en formato .${video.extension}, así que va como archivo.`
         : `Pesa más de ${limiteVideo} MB, así que va como archivo.`;
-      return { document: video.ruta, text: `${texto}\n${motivo}` };
+      return { document: video.ruta, text: `${titulo}\n${motivo}` };
     }
 
     case 'info':

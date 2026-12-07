@@ -92,6 +92,8 @@ Cada mensaje que pasa el antispam da 5–15 XP. Al subir de nivel el bot te avis
 
 `!dl https://www.tiktok.com/@alguien/video/123`
 
+También acepta texto libre: `!dl doors soundtrack` busca en YouTube y baja el primer resultado (con `ytsearch1:`). La búsqueda es solo de YouTube; para TikTok, Instagram y Facebook hay que pasar el link. El resultado se manda como video (no como mp3: el bot no tiene ffmpeg).
+
 - Requiere **yt-dlp** instalado en el servidor (el `scripts/instalar-oracle.sh` ya lo instala; en Windows baja el `yt-dlp.exe` de [github.com/yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp) y déjalo en la carpeta del bot: el bot lo encuentra solo sin tocar el PATH ni el `.env`). Al arrancar, la consola dice `[DL] yt-dlp <versión> listo` si lo encontró.
 - Máximo 720p y 100 MB por video (`DESCARGA_MAX_MB` y `DESCARGA_MAX_ALTURA` en el `.env`). Con datos móviles se recomienda `DESCARGA_MAX_MB=50` y `DESCARGA_MAX_ALTURA=480`. Si pesa más de 16 MB o no es mp4, se manda como documento en vez de video directo, con su mimetype real.
 - El archivo se borra después de mandarlo, para no llenar el disco.

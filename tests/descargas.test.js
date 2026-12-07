@@ -41,6 +41,19 @@ test('detectarPlataforma: dominios válidos, lookalikes y esquemas raros', () =>
   assert.equal(d.detectarPlataforma('javascript:alert(1)'), null);
 });
 
+test('esBusqueda: texto libre sí, links no', () => {
+  assert.equal(d.esBusqueda('doors soundtrack'), true);
+  assert.equal(d.esBusqueda('doors'), true);
+  assert.equal(d.esBusqueda('the doors live 1970'), true);
+  assert.equal(d.esBusqueda('https://example.com/x'), false);
+  assert.equal(d.esBusqueda('https://www.youtube.com/watch?v=x'), false);
+  assert.equal(d.esBusqueda('tiktok.com/@a/video/1'), false);
+  assert.equal(d.esBusqueda('www.youtube.com/watch?v=x'), false);
+  assert.equal(d.esBusqueda('youtube.com'), false);
+  assert.equal(d.esBusqueda(''), false);
+  assert.equal(d.esBusqueda(null), false);
+});
+
 test('mimePorExtension usa la extensión real', () => {
   assert.equal(d.mimePorExtension('/a/video.mp4'), 'video/mp4');
   assert.equal(d.mimePorExtension('/a/video.WEBM'), 'video/webm');
@@ -79,6 +92,46 @@ test('descargarVideo acepta link sin esquema y manda la URL normalizada', async 
   });
   d.borrarDescarga(r.ruta);
   assert.equal(ultimo, 'https://tiktok.com/@a/video/1');
+});
+
+test('descargarVideo con búsqueda: usa ytsearch1 y trae el primer resultado de YouTube', async () => {
+  let ultimo;
+  const r = await d.descargarVideo('doors soundtrack', {
+    ejecutor: async (args) => { ultimo = args[args.length - 1]; crear(args); return ok(); },
+  });
+  try {
+    assert.equal(ultimo, 'ytsearch1:doors soundtrack');
+    assert.equal(r.plataforma.id, 'youtube');
+    assert.equal(r.consulta, 'doors soundtrack');
+    assert.equal(r.extension, 'mp4');
+  } finally { d.borrarDescarga(r.ruta); }
+});
+
+test('descargarVideo con búsqueda de una palabra también busca', async () => {
+  let ultimo;
+  const r = await d.descargarVideo('doors', {
+    ejecutor: async (args) => { ultimo = args[args.length - 1]; crear(args); return ok(); },
+  });
+  d.borrarDescarga(r.ruta);
+  assert.equal(ultimo, 'ytsearch1:doors');
+});
+
+test('búsqueda muy larga se rechaza sin ejecutar nada', async () => {
+  let llamado = false;
+  await assert.rejects(
+    d.descargarVideo('x'.repeat(201), { ejecutor: async () => { llamado = true; return ok(); } }),
+    /muy larga/,
+  );
+  assert.equal(llamado, false);
+});
+
+test('búsqueda sin resultados: error claro y temporal borrado', async () => {
+  let dir;
+  await assert.rejects(
+    d.descargarVideo('zzzqqq sin resultados', { ejecutor: async (args) => { dir = dirDe(args); return ok(); } }),
+    /No encontré nada/,
+  );
+  assert.equal(fs.existsSync(dir), false);
 });
 
 test('link inválido: no ejecuta nada', async () => {

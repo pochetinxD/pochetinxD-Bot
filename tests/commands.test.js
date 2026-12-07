@@ -28,9 +28,9 @@ describe('comandos (nombres y respuestas básicas)', () => {
     assert.ok(r.includes(config.CHANNEL_NAME), 'debería traer el nombre del canal');
   });
 
-  it('!dl sin link pide el link', async () => {
+  it('!dl sin link pide el link o la búsqueda', async () => {
     const r = await procesarComando('!dl', {});
-    assert.ok(r.includes('Pásame el link'), 'debería pedir el link');
+    assert.ok(r.includes('Pásame el link o lo que quieres buscar'), 'debería pedir el link o la búsqueda');
   });
 
   it('!dl con link de otra página lo rechaza sin descargar', async () => {

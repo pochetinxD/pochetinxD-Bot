@@ -76,6 +76,19 @@ function hostDe(url) {
   } catch { return null; }
 }
 
+// ¿Es una búsqueda (texto libre) o un link? Un link trae esquema
+// (https://...), empieza con www. o tiene forma de dominio
+// (algo.com/...). Un texto con espacios nunca es un link.
+function esBusqueda(texto) {
+  if (typeof texto !== 'string') return false;
+  const t = texto.trim();
+  if (!t) return false;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(t)) return false;
+  if (/^www\./i.test(t)) return false;
+  if (/^[^\s]+\.[a-z]{2,}(\/|$)/i.test(t)) return false;
+  return true;
+}
+
 function detectarPlataforma(url) {
   const host = hostDe(url);
   if (!host) return null;
@@ -169,7 +182,11 @@ function archivosDescargados(dir) {
 }
 
 /**
- * Descarga un video. Devuelve { ruta, plataforma, tamanoMB, extension, mimetype }.
+ * Descarga un video. `url` puede ser un link de TikTok/YouTube/
+ * Instagram/Facebook, o un texto libre para buscar en YouTube
+ * (ej. "doors soundtrack": baja el primer resultado con
+ * ytsearch1:). Devuelve { ruta, plataforma, tamanoMB, extension,
+ * mimetype, consulta } (consulta solo viene en modo búsqueda).
  * La ruta es temporal: quien la recibe debe borrarla con
  * borrarDescarga() después de mandarla (index.js ya lo hace).
  * Lanza Error si el link no es soportado, si hay demasiadas
@@ -177,9 +194,22 @@ function archivosDescargados(dir) {
  * que DESCARGA_MAX_MB. `opciones.ejecutor` es solo para pruebas.
  */
 async function descargarVideo(url, opciones = {}) {
-  const urlNormal = normalizarUrl(url);
-  const plataforma = urlNormal && detectarPlataforma(urlNormal);
-  if (!plataforma) throw new Error('Ese link no es de TikTok, YouTube, Instagram o Facebook.');
+  const texto = typeof url === 'string' ? url.trim() : '';
+  const esBusq = esBusqueda(texto);
+  let plataforma;
+  let urlYtDlp;
+  let consulta = null;
+  if (esBusq) {
+    if (texto.length > 200) throw new Error('La búsqueda es muy larga, we. Acórtala tantito.');
+    plataforma = PLATAFORMAS[0]; // la búsqueda es en YouTube
+    urlYtDlp = `ytsearch1:${texto}`;
+    consulta = texto;
+  } else {
+    const urlNormal = normalizarUrl(url);
+    plataforma = urlNormal && detectarPlataforma(urlNormal);
+    if (!plataforma) throw new Error('Ese link no es de TikTok, YouTube, Instagram o Facebook.');
+    urlYtDlp = urlNormal;
+  }
   if (!hayCupoDescarga()) throw new Error('Ya estoy bajando otros videos, we. Espérame tantito y vuelve a intentar.');
   const maxMB = num(opciones.maxMB, num(config.DESCARGA_MAX_MB, 100));
   const timeoutMs = num(opciones.timeoutMs, num(config.DESCARGA_TIMEOUT_MS, 180000));
@@ -205,7 +235,7 @@ async function descargarVideo(url, opciones = {}) {
     const cookies = path.resolve(RAIZ, config.COOKIES_FILE || 'cookies.txt');
     if (fs.existsSync(cookies)) args.push('--cookies', cookies);
     // '--' evita que un link raro se interprete como opción de yt-dlp.
-    args.push('--', urlNormal);
+    args.push('--', urlYtDlp);
     let salida;
     try { salida = await ejecutar(args, timeoutMs); }
     catch (err) { throw new Error(traducirError(err, { timeoutMs, maxMB })); }
@@ -213,8 +243,9 @@ async function descargarVideo(url, opciones = {}) {
     if (!archivos.length) {
       // --max-filesize puede terminar con código 0 y sin archivo:
       // no es "link privado", es que el video pesa más del máximo.
-      const texto = `${(salida && salida.stdout) || ''}\n${(salida && salida.stderr) || ''}`.toLowerCase();
-      if (texto.includes('max-filesize')) throw new Error(`El video pesa más del máximo permitido (${maxMB} MB), we.`);
+      const salidaTexto = `${(salida && salida.stdout) || ''}\n${(salida && salida.stderr) || ''}`.toLowerCase();
+      if (salidaTexto.includes('max-filesize')) throw new Error(`El video pesa más del máximo permitido (${maxMB} MB), we.`);
+      if (consulta) throw new Error('No encontré nada con esa búsqueda, we. Prueba con otras palabras.');
       throw new Error('No se pudo bajar el video, we. El link a lo mejor es privado o la plataforma lo bloqueó.');
     }
     // Si quedó más de un archivo, nos quedamos con el más grande.
@@ -228,6 +259,7 @@ async function descargarVideo(url, opciones = {}) {
       ruta, plataforma, tamanoMB,
       extension: (path.extname(ruta).slice(1) || 'mp4').toLowerCase(),
       mimetype: mimePorExtension(ruta),
+      consulta,
     };
   } catch (err) {
     // Limpieza: no dejar basura si falló a la mitad.
@@ -270,6 +302,6 @@ function limpiarDescargasViejas(maxEdadMs = 30 * 60 * 1000) {
 }
 
 module.exports = {
-  PLATAFORMAS, normalizarUrl, detectarPlataforma, esUrlVideo, mimePorExtension,
+  PLATAFORMAS, normalizarUrl, detectarPlataforma, esUrlVideo, esBusqueda, mimePorExtension,
   hayCupoDescarga, binYtDlp, versionYtDlp, descargarVideo, borrarDescarga, limpiarDescargasViejas,
 };
