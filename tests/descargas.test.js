@@ -1,75 +1,245 @@
-// Detección de plataforma y validación de URLs (sin red:
-// descargarVideo() solo se prueba en vivo, no en npm test).
-const assert = require('node:assert');
-const { describe, it } = require('node:test');
+// Descargas de video (sin red: descargarVideo() se prueba con un
+// ejecutor falso, no con yt-dlp real; la prueba en vivo es en la
+// PC o en el servidor).
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const config = require('../config');
+const d = require('../src/descargas');
 
-const { detectarPlataforma, esUrlVideo, descargarVideo } = require('../src/descargas');
+const URL_OK = 'https://www.tiktok.com/@alguien/video/123';
+const RAIZ = path.resolve(__dirname, '..');
+const dirDe = (args) => path.dirname(args[args.indexOf('-o') + 1]);
+function crear(args, nombre = 'video.mp4', bytes = 2048) {
+  const dir = dirDe(args);
+  fs.writeFileSync(path.join(dir, nombre), Buffer.alloc(bytes, 1));
+  return dir;
+}
+const ok = (stdout = '', stderr = '') => ({ stdout, stderr });
+const silenciar = (t) => t.mock.method(console, 'error', () => {});
 
-describe('descargas: detectarPlataforma', () => {
-  it('reconoce YouTube (youtube.com y youtu.be)', () => {
-    assert.equal(detectarPlataforma('https://www.youtube.com/watch?v=jNQXAC9IVRw').id, 'youtube');
-    assert.equal(detectarPlataforma('https://youtu.be/jNQXAC9IVRw').id, 'youtube');
-  });
-
-  it('reconoce TikTok, Instagram y Facebook', () => {
-    assert.equal(detectarPlataforma('https://www.tiktok.com/@x/video/123').id, 'tiktok');
-    assert.equal(detectarPlataforma('https://www.instagram.com/reel/abc/').id, 'instagram');
-    assert.equal(detectarPlataforma('https://www.facebook.com/watch/?v=123').id, 'facebook');
-    assert.equal(detectarPlataforma('https://fb.watch/abc123/').id, 'facebook');
-  });
-
-  it('devuelve null para otras páginas', () => {
-    assert.equal(detectarPlataforma('https://example.com/video.mp4'), null);
-    assert.equal(detectarPlataforma('https://x.com/algo/status/123'), null);
-    assert.equal(detectarPlataforma('no es un link'), null);
-    assert.equal(detectarPlataforma(null), null);
-  });
+test('normalizarUrl: agrega esquema, limpia <> y rechaza basura', () => {
+  assert.equal(d.normalizarUrl('tiktok.com/@a/video/1'), 'https://tiktok.com/@a/video/1');
+  assert.equal(d.normalizarUrl('<https://youtu.be/abc>'), 'https://youtu.be/abc');
+  assert.equal(d.normalizarUrl('https://youtu.be/a b'), null);
+  assert.equal(d.normalizarUrl('x'.repeat(3000)), null);
+  assert.equal(d.normalizarUrl(undefined), null);
 });
 
-describe('descargas: esUrlVideo', () => {
-  it('acepta links válidos de plataformas soportadas', () => {
-    assert.equal(esUrlVideo('https://www.youtube.com/watch?v=jNQXAC9IVRw'), true);
-    assert.equal(esUrlVideo('https://www.tiktok.com/@x/video/123'), true);
-  });
-
-  it('rechaza links inválidos o de otras páginas', () => {
-    assert.equal(esUrlVideo('https://google.com/'), false);
-    assert.equal(esUrlVideo('ftp://youtube.com/watch?v=x'), false);
-    assert.equal(esUrlVideo('hola'), false);
-    assert.equal(esUrlVideo(''), false);
-  });
+test('detectarPlataforma: dominios válidos, lookalikes y esquemas raros', () => {
+  assert.equal(d.detectarPlataforma('https://m.facebook.com/x').id, 'facebook');
+  assert.equal(d.detectarPlataforma('https://fb.watch/abc').id, 'facebook');
+  assert.equal(d.detectarPlataforma('vm.tiktok.com/ZM1').id, 'tiktok');
+  assert.equal(d.detectarPlataforma('https://youtube.com./watch?v=1').id, 'youtube');
+  assert.equal(d.detectarPlataforma('https://evilyoutube.com/x'), null);
+  assert.equal(d.detectarPlataforma('https://youtube.com.evil.com/x'), null);
+  assert.equal(d.detectarPlataforma('https://user:pass@youtube.com/x'), null);
+  assert.equal(d.detectarPlataforma('file:///etc/passwd'), null);
+  assert.equal(d.detectarPlataforma('javascript:alert(1)'), null);
 });
 
-describe('descargas: descargarVideo rechaza sin bajar nada', () => {
-  it('lanza error para plataforma no soportada sin llamar a yt-dlp', async () => {
-    await assert.rejects(
-      descargarVideo('https://example.com/video.mp4'),
-      /no es de TikTok, YouTube, Instagram o Facebook/,
-    );
-  });
+test('mimePorExtension usa la extensión real', () => {
+  assert.equal(d.mimePorExtension('/a/video.mp4'), 'video/mp4');
+  assert.equal(d.mimePorExtension('/a/video.WEBM'), 'video/webm');
+  assert.equal(d.mimePorExtension('/a/video.xyz'), 'application/octet-stream');
 });
 
-describe('descargas: no se deja engañar por links con el dominio escondido', () => {
-  it('rechaza el dominio en la ruta, en la query o como subdominio ajeno', () => {
-    assert.equal(detectarPlataforma('https://evil.com/x?youtube.com'), null);
-    assert.equal(detectarPlataforma('https://evil.com/youtube.com/watch'), null);
-    assert.equal(detectarPlataforma('https://youtube.com.evil.io/'), null);
-    assert.equal(detectarPlataforma('https://notyoutube.com/'), null);
-    assert.equal(detectarPlataforma('http://169.254.169.254/latest/?tiktok.com'), null);
-  });
+test('binYtDlp: ruta relativa se resuelve contra la raíz del bot', () => {
+  const antes = config.YT_DLP_BIN;
+  config.YT_DLP_BIN = 'herramientas/yt-dlp.exe';
+  try { assert.equal(d.binYtDlp(), path.resolve(RAIZ, 'herramientas/yt-dlp.exe')); }
+  finally { config.YT_DLP_BIN = antes; }
+});
 
-  it('rechaza opciones de yt-dlp, file:// y links con usuario:clave', () => {
-    assert.equal(esUrlVideo('--exec=id;youtube.com'), false);
-    assert.equal(esUrlVideo('file:///etc/passwd#youtube.com'), false);
-    assert.equal(esUrlVideo('https://user:pass@youtube.com/watch?v=x'), false);
+test('descargarVideo ok: args seguros y resultado completo', async () => {
+  let argsVistos;
+  const r = await d.descargarVideo(URL_OK, {
+    ejecutor: async (args) => { argsVistos = args; crear(args); return ok(); },
   });
+  try {
+    assert.equal(r.extension, 'mp4');
+    assert.equal(r.mimetype, 'video/mp4');
+    assert.equal(r.plataforma.id, 'tiktok');
+    assert.ok(argsVistos.includes('--playlist-items'));
+    assert.ok(argsVistos.includes('--ignore-config'));
+    assert.ok(argsVistos.includes('--socket-timeout'));
+    assert.equal(argsVistos[argsVistos.length - 2], '--');
+    assert.equal(argsVistos[argsVistos.length - 1], URL_OK);
+  } finally { d.borrarDescarga(r.ruta); }
+  assert.equal(fs.existsSync(path.dirname(r.ruta)), false);
+});
 
-  it('acepta subdominios legítimos', () => {
-    assert.equal(detectarPlataforma('https://m.youtube.com/watch?v=x').id, 'youtube');
-    assert.equal(detectarPlataforma('https://vm.tiktok.com/abc/').id, 'tiktok');
+test('descargarVideo acepta link sin esquema y manda la URL normalizada', async () => {
+  let ultimo;
+  const r = await d.descargarVideo('tiktok.com/@a/video/1', {
+    ejecutor: async (args) => { ultimo = args[args.length - 1]; crear(args); return ok(); },
   });
+  d.borrarDescarga(r.ruta);
+  assert.equal(ultimo, 'https://tiktok.com/@a/video/1');
+});
 
-  it('descargarVideo rechaza antes de llamar a yt-dlp', async () => {
-    await assert.rejects(descargarVideo('https://evil.com/?x=youtube.com'), /no es de TikTok/);
+test('link inválido: no ejecuta nada', async () => {
+  let llamado = false;
+  await assert.rejects(
+    d.descargarVideo('https://evil.com/x', { ejecutor: async () => { llamado = true; return ok(); } }),
+    /no es de TikTok/,
+  );
+  assert.equal(llamado, false);
+});
+
+test('ENOENT: mensaje claro, sin rutas, limpia el temporal y libera el cupo', async (t) => {
+  silenciar(t);
+  let dir;
+  const err = Object.assign(new Error('spawn yt-dlp ENOENT'), { code: 'ENOENT' });
+  await assert.rejects(
+    d.descargarVideo(URL_OK, { ejecutor: async (args) => { dir = dirDe(args); throw err; } }),
+    (e) => /no está instalado/.test(e.message) && !/ENOENT|\.exe|C:\\/.test(e.message),
+  );
+  assert.equal(fs.existsSync(dir), false);
+  assert.equal(d.hayCupoDescarga(), true);
+});
+
+test('timeout: mensaje de tiempo agotado', async (t) => {
+  silenciar(t);
+  const err = Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGKILL' });
+  await assert.rejects(
+    d.descargarVideo(URL_OK, { timeoutMs: 5000, ejecutor: async () => { throw err; } }),
+    /más de 5 s/,
+  );
+});
+
+test('bloqueo anti-bot de YouTube se explica y no se filtra el stderr crudo', async (t) => {
+  silenciar(t);
+  const err = Object.assign(new Error('x'), {
+    stderr: "ERROR: [youtube] abc: Sign in to confirm you're not a bot. Use --cookies C:\\Users\\Alan\\cookies.txt",
   });
+  await assert.rejects(
+    d.descargarVideo('https://youtu.be/abc', { ejecutor: async () => { throw err; } }),
+    (e) => /no soy bot/.test(e.message) && !/Alan|C:\\/.test(e.message),
+  );
+});
+
+test('429 y 403 tienen mensaje propio', async (t) => {
+  silenciar(t);
+  await assert.rejects(
+    d.descargarVideo(URL_OK, { ejecutor: async () => { throw Object.assign(new Error('x'), { stderr: 'HTTP Error 429: Too Many Requests' }); } }),
+    /limitando/,
+  );
+  await assert.rejects(
+    d.descargarVideo(URL_OK, { ejecutor: async () => { throw Object.assign(new Error('x'), { stderr: 'HTTP Error 403: Forbidden' }); } }),
+    /403/,
+  );
+});
+
+test('error desconocido: mensaje genérico sin detalle crudo', async (t) => {
+  silenciar(t);
+  await assert.rejects(
+    d.descargarVideo(URL_OK, { ejecutor: async () => { throw Object.assign(new Error('boom /home/ubuntu/secret'), { stderr: 'algo raro' }); } }),
+    (e) => /no me dejó/.test(e.message) && !/secret|ubuntu/.test(e.message),
+  );
+});
+
+test('max-filesize con código 0 y sin archivo: avisa del peso, no "privado"', async () => {
+  await assert.rejects(
+    d.descargarVideo(URL_OK, {
+      maxMB: 50,
+      ejecutor: async () => ok('[download] File is larger than max-filesize (60000000 bytes > 52428800 bytes). Aborting.'),
+    }),
+    /más del máximo permitido \(50 MB\)/,
+  );
+});
+
+test('sin archivos: error genérico y temporal borrado', async () => {
+  let dir;
+  await assert.rejects(
+    d.descargarVideo(URL_OK, { ejecutor: async (args) => { dir = dirDe(args); return ok(); } }),
+    /No se pudo bajar/,
+  );
+  assert.equal(fs.existsSync(dir), false);
+});
+
+test('solo quedó un .part: se trata como descarga fallida', async () => {
+  let dir;
+  await assert.rejects(
+    d.descargarVideo(URL_OK, { ejecutor: async (args) => { dir = crear(args, 'video.mp4.part'); return ok(); } }),
+    /No se pudo bajar/,
+  );
+  assert.equal(fs.existsSync(dir), false);
+});
+
+test('archivo vacío: error y limpieza', async () => {
+  let dir;
+  await assert.rejects(
+    d.descargarVideo(URL_OK, { ejecutor: async (args) => { dir = crear(args, 'video.mp4', 0); return ok(); } }),
+    /vacía/,
+  );
+  assert.equal(fs.existsSync(dir), false);
+});
+
+test('archivo mayor al máximo: error y limpieza', async () => {
+  let dir;
+  await assert.rejects(
+    d.descargarVideo(URL_OK, { maxMB: 0.001, ejecutor: async (args) => { dir = crear(args, 'video.mp4', 4096); return ok(); } }),
+    /pesa/,
+  );
+  assert.equal(fs.existsSync(dir), false);
+});
+
+test('webm se reporta con su extensión y mimetype reales', async () => {
+  const r = await d.descargarVideo(URL_OK, { ejecutor: async (args) => { crear(args, 'video.webm'); return ok(); } });
+  d.borrarDescarga(r.ruta);
+  assert.equal(r.extension, 'webm');
+  assert.equal(r.mimetype, 'video/webm');
+});
+
+test('máximo de simultáneas: rechaza la excedente y libera el cupo', async () => {
+  const antes = config.DESCARGA_MAX_SIMULTANEAS;
+  config.DESCARGA_MAX_SIMULTANEAS = 1;
+  let soltar;
+  const espera = new Promise((r) => { soltar = r; });
+  try {
+    const primera = d.descargarVideo(URL_OK, { ejecutor: async (args) => { await espera; crear(args); return ok(); } });
+    assert.equal(d.hayCupoDescarga(), false);
+    await assert.rejects(d.descargarVideo(URL_OK, { ejecutor: async () => ok() }), /Ya estoy bajando/);
+    soltar();
+    const r = await primera;
+    d.borrarDescarga(r.ruta);
+    assert.equal(d.hayCupoDescarga(), true);
+  } finally { config.DESCARGA_MAX_SIMULTANEAS = antes; soltar(); }
+});
+
+test('borrarDescarga: solo borra carpetas del bot directo bajo tmpdir', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pochetinxd-dl-'));
+  const f = path.join(dir, 'video.mp4');
+  fs.writeFileSync(f, 'x');
+  d.borrarDescarga(f);
+  assert.equal(fs.existsSync(dir), false);
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'otro-'));
+  const anidada = path.join(base, 'pochetinxd-dl-x');
+  fs.mkdirSync(anidada);
+  const g = path.join(anidada, 'video.mp4');
+  fs.writeFileSync(g, 'x');
+  d.borrarDescarga(g); // padre != tmpdir: no se toca
+  assert.equal(fs.existsSync(g), true);
+  const sinPrefijo = path.join(base, 'video.mp4');
+  fs.writeFileSync(sinPrefijo, 'x');
+  d.borrarDescarga(sinPrefijo);
+  assert.equal(fs.existsSync(sinPrefijo), true);
+  d.borrarDescarga(undefined); // no lanza
+  d.borrarDescarga(42);
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+test('limpiarDescargasViejas borra las huérfanas y respeta las recientes', () => {
+  const viejo = fs.mkdtempSync(path.join(os.tmpdir(), 'pochetinxd-dl-'));
+  const nuevo = fs.mkdtempSync(path.join(os.tmpdir(), 'pochetinxd-dl-'));
+  const hace = new Date(Date.now() - 2 * 3600 * 1000);
+  fs.utimesSync(viejo, hace, hace);
+  d.limpiarDescargasViejas(30 * 60 * 1000);
+  assert.equal(fs.existsSync(viejo), false);
+  assert.equal(fs.existsSync(nuevo), true);
+  fs.rmSync(nuevo, { recursive: true, force: true });
 });

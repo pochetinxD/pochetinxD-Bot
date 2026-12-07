@@ -34,6 +34,9 @@ module.exports = {
   DESCARGA_TIMEOUT_MS: Number(process.env.DESCARGA_TIMEOUT_MS || 180000),
   // Descargas a la vez (para no saturar RAM/disco).
   DESCARGA_MAX_SIMULTANEAS: Number(process.env.DESCARGA_MAX_SIMULTANEAS || 2),
+  // Altura máxima del video (720p). Bájala a 480 con datos
+  // móviles (DESCARGA_MAX_ALTURA=480) para gastar menos.
+  DESCARGA_MAX_ALTURA: Number(process.env.DESCARGA_MAX_ALTURA || 720),
   // Cookies opcionales (formato Netscape) para TikTok/IG/FB
   // que piden login. Si el archivo no existe, se intenta sin cookies.
   COOKIES_FILE: process.env.COOKIES_FILE || './cookies.txt',

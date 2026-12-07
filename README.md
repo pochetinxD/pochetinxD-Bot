@@ -92,10 +92,10 @@ Cada mensaje que pasa el antispam da 5–15 XP. Al subir de nivel el bot te avis
 
 `!dl https://www.tiktok.com/@alguien/video/123`
 
-- Requiere **yt-dlp** instalado en el servidor (el `scripts/instalar-oracle.sh` ya lo instala; en Windows baja el `yt-dlp.exe` de [github.com/yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp) y ponlo en el PATH).
-- Máximo 720p y 100 MB por video (`DESCARGA_MAX_MB` en el `.env`). Si pesa más de 16 MB, se manda como documento en vez de video directo.
+- Requiere **yt-dlp** instalado en el servidor (el `scripts/instalar-oracle.sh` ya lo instala; en Windows baja el `yt-dlp.exe` de [github.com/yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp) y déjalo en la carpeta del bot: el bot lo encuentra solo sin tocar el PATH ni el `.env`). Al arrancar, la consola dice `[DL] yt-dlp <versión> listo` si lo encontró.
+- Máximo 720p y 100 MB por video (`DESCARGA_MAX_MB` y `DESCARGA_MAX_ALTURA` en el `.env`). Con datos móviles se recomienda `DESCARGA_MAX_MB=50` y `DESCARGA_MAX_ALTURA=480`. Si pesa más de 16 MB o no es mp4, se manda como documento en vez de video directo, con su mimetype real.
 - El archivo se borra después de mandarlo, para no llenar el disco.
-- Máximo 2 descargas a la vez. Ojo: TikTok, Instagram y Facebook a veces bloquean desde IPs de centro de datos o piden login; para eso se puede poner un archivo de cookies (formato Netscape) en `COOKIES_FILE`. YouTube normalmente jala sin cookies.
+- Máximo 2 descargas a la vez. Ojo: TikTok, Instagram y Facebook a veces bloquean desde IPs de centro de datos o piden login; para eso se puede poner un archivo de cookies (formato Netscape) en `COOKIES_FILE`. YouTube normalmente jala sin cookies. Si YouTube bloquea desde un servidor, el bot ahora dice por qué (anti-bot, 403, límite) en vez de colgarse. Las cookies son de una sesión real: usa una cuenta desechable, que la plataforma puede marcarla.
 
 ### 💾 Respaldo (`!respaldo` / `!restaurar`)
 

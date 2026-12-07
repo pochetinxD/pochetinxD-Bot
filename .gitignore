@@ -8,6 +8,13 @@ auth_info/**
 .env.*
 !.env.example
 
+# Cookies de yt-dlp (sesión real de TikTok/IG/FB): nunca se suben
+cookies.txt
+
+# Binario de yt-dlp en Windows: cada quien baja el suyo
+yt-dlp.exe
+yt-dlp
+
 # Datos reales del bot (economía, niveles, avisos, AFK, gacha).
 # NO se suben. Solo el catálogo de gacha y los ejemplos:
 data/*.json

@@ -16,7 +16,7 @@
 
 const config = require('../config');
 const { getStats, resetStats } = require('./antispam');
-const { detectarPlataforma, descargarVideo } = require('./descargas');
+const { detectarPlataforma, descargarVideo, normalizarUrl, hayCupoDescarga } = require('./descargas');
 const economia = require('./economy');
 const gacha = require('./gacha');
 const nivel = require('./level');
@@ -195,10 +195,13 @@ async function procesarComando(texto, ctx = {}) {
     case 'dl':
     case 'descargar': {
       if (!config.DESCARGAS_ENABLED) return 'Las descargas están apagadas por el momento, we.';
-      const url = args[0];
-      if (!url) return `Pásame el link, we. Ejemplo: ${PREFIX}dl https://www.tiktok.com/@alguien/video/123`;
-      const plataforma = detectarPlataforma(url);
+      if (!args[0]) return `Pásame el link, we. Ejemplo: ${PREFIX}dl https://www.tiktok.com/@alguien/video/123`;
+      const url = normalizarUrl(args[0]);
+      const plataforma = url && detectarPlataforma(url);
       if (!plataforma) return 'Ese link no es de TikTok, YouTube, Instagram o Facebook, we.';
+      // El aviso sale solo si hay cupo: si no, el usuario vería
+      // "Bajando..." y luego el rechazo.
+      if (!hayCupoDescarga()) return 'Ya estoy bajando otros videos, we. Espérame tantito y vuelve a intentar.';
       // Avisar que ya se está bajando: puede tardar hasta ~1 min
       // y el usuario si no ve nada piensa que el bot se murió.
       if (ctx.sock && ctx.jid) {
@@ -211,12 +214,17 @@ async function procesarComando(texto, ctx = {}) {
         return `No se pudo bajar, we. ${err.message}`;
       }
       const texto = `📹 Video de ${plataforma.nombre} (${video.tamanoMB.toFixed(1)} MB)`;
-      // Como video directo solo entran ~16 MB; más grande va
-      // como documento (index.js lo manda y borra el temporal).
-      if (video.tamanoMB <= (config.VIDEO_MAX_MB_COMO_VIDEO || 16)) {
+      // Como video directo solo entran mp4 de ~16 MB; más grande
+      // o en otro formato va como documento (index.js lo manda
+      // y borra el temporal).
+      const limiteVideo = Number(config.VIDEO_MAX_MB_COMO_VIDEO) || 16;
+      if (video.extension === 'mp4' && video.tamanoMB <= limiteVideo) {
         return { video: video.ruta, text: texto };
       }
-      return { document: video.ruta, text: `${texto}\nPesa más de 16 MB, así que va como archivo.` };
+      const motivo = video.extension !== 'mp4'
+        ? `Viene en formato .${video.extension}, así que va como archivo.`
+        : `Pesa más de ${limiteVideo} MB, así que va como archivo.`;
+      return { document: video.ruta, text: `${texto}\n${motivo}` };
     }
 
     case 'info':

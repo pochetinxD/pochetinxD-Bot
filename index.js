@@ -35,7 +35,7 @@ const afkMod = require('./src/afk');
 const { esAntilinkActivo, tieneLink } = require('./src/group');
 const { obtenerMetaGrupo, mismaIdentidad, buscarParticipante } = require('./src/groupmeta');
 const { flushAll } = require('./src/store');
-const { borrarDescarga } = require('./src/descargas');
+const { borrarDescarga, mimePorExtension, versionYtDlp, limpiarDescargasViejas } = require('./src/descargas');
 const { pairingHabilitado, telefonoPairing, pedirCodigo } = require('./src/pairing');
 const { programarRespaldoAuto } = require('./src/respaldo');
 
@@ -362,30 +362,36 @@ async function conectar() {
             archivoEnviado = true;
           } catch { /* sin foto, se manda solo el texto */ }
         }
-        // Video o documento (descargas con !dl): se lee el archivo
-        // temporal, se manda y SE BORRA, para no llenar el disco.
-        // Como video solo entran ~16 MB; más grande va como documento.
+        // Video o documento (descargas con !dl): Baileys lee el
+        // archivo en streaming desde disco con { url: ruta }, sin
+        // cargarlo todo en RAM (antes eran hasta 100 MB en memoria
+        // y Baileys hacía otra copia al cifrar). Se borra después
+        // de mandarlo, para no llenar el disco.
+        // Como video solo entran mp4 de ~16 MB; más grande o en
+        // otro formato va como documento con su mimetype real.
         const archivoVideo = video || documento;
         if (archivoVideo) {
           try {
-            const buf = fs.readFileSync(archivoVideo);
             const nombre = path.basename(archivoVideo);
+            const media = { url: archivoVideo }; // Baileys lo lee en streaming desde disco
+            const extra = menciones ? { mentions: menciones } : {};
             if (video) {
               await sock.sendMessage(
                 jid,
-                { video: buf, caption: textoFinal, fileName: nombre, ...(menciones ? { mentions: menciones } : {}) },
+                { video: media, caption: textoFinal, mimetype: 'video/mp4', ...extra },
                 { quoted: msg },
               );
             } else {
               await sock.sendMessage(
                 jid,
-                { document: buf, caption: textoFinal, fileName: nombre, mimetype: 'video/mp4', ...(menciones ? { mentions: menciones } : {}) },
+                { document: media, caption: textoFinal, fileName: nombre, mimetype: mimePorExtension(archivoVideo), ...extra },
                 { quoted: msg },
               );
             }
             archivoEnviado = true;
           } catch (err) {
             console.error('[ERROR] mandando video descargado:', err.message);
+            try { await sock.sendMessage(jid, { text: 'Bajé el video pero no pude mandarlo, we. Intenta de nuevo.' }, { quoted: msg }); } catch { /* mejor esfuerzo */ }
           } finally {
             borrarDescarga(archivoVideo);
           }
@@ -438,6 +444,11 @@ if (config.HEALTH_PORT) {
 if (require.main === module) {
   process.on('SIGINT', () => apagarLimpio('SIGINT'));
   process.on('SIGTERM', () => apagarLimpio('SIGTERM'));
+  // Limpieza de temporales de descargas huérfanos y chequeo de yt-dlp.
+  limpiarDescargasViejas(0); // al inicio no hay descargas activas
+  versionYtDlp().then((v) => console.log(v
+    ? `[DL] yt-dlp ${v} listo`
+    : '[DL] ⚠️ yt-dlp no responde: revisa YT_DLP_BIN o pon yt-dlp(.exe) en la carpeta del bot'));
   conectar().catch((err) => {
     console.error('💥 No se pudo iniciar el bot:', err.message);
     agendarReconexion('error de inicio');

@@ -7,31 +7,41 @@
 // Cómo funciona:
 // - yt-dlp es el que descarga (binario aparte, no es una API
 //   ni librería de Node: hay que instalarlo en el servidor,
-//   ver scripts/instalar-oracle.sh y docs/ORACLE.md).
+//   ver scripts/instalar-oracle.sh y docs/ORACLE.md). En
+//   Windows basta con dejar yt-dlp.exe en la carpeta del bot:
+//   el bot lo encuentra solo sin tocar el PATH.
 // - Se baja un solo archivo, máximo 720p, sin playlist.
 // - El archivo vive en una carpeta temporal y SE BORRA
 //   después de mandarlo (index.js lo borra tras el envío).
 //   Si se guardara, el disco se llena en semanas.
-// - WhatsApp solo acepta ~16 MB como video directo: si pesa
-//   más, se manda como documento (hasta 100 MB por default).
+// - WhatsApp solo acepta ~16 MB como video directo (y solo
+//   mp4): si pesa más o viene en otro formato, se manda
+//   como documento (hasta 100 MB por default).
 //
 // Ojo: TikTok, Instagram y Facebook a veces bloquean las
 // descargas desde IPs de centro de datos o piden login. Si
 // eso pasa, se puede poner un archivo de cookies (formato
 // Netscape) en COOKIES_FILE y yt-dlp lo usa. YouTube
-// normalmente jala sin cookies.
+// normalmente jala sin cookies. Desde IP de centro de datos
+// (Oracle) YouTube bloquea seguido: el bot ahora dice por
+// qué falló en vez de colgarse o soltar un error críptico.
 // ============================================
 
+'use strict';
 const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-
 const config = require('../config');
 
-// Plataformas que se aceptan. Se compara el HOST del link (no el
-// texto completo): "https://evil.com/?x=youtube.com" NO cuenta.
-// Un host vale si es el dominio o un subdominio (www., m., vm.).
+const RAIZ = path.resolve(__dirname, '..');
+const PREFIJO_TMP = 'pochetinxd-dl-';
+const EXT_INCOMPLETAS = new Set(['.part', '.ytdl', '.temp', '.tmp']);
+const MIME_POR_EXT = {
+  mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime',
+  webm: 'video/webm', mkv: 'video/x-matroska', '3gp': 'video/3gpp',
+};
+
 const PLATAFORMAS = [
   { id: 'youtube', nombre: 'YouTube', dominios: ['youtube.com', 'youtu.be'] },
   { id: 'tiktok', nombre: 'TikTok', dominios: ['tiktok.com'] },
@@ -39,18 +49,31 @@ const PLATAFORMAS = [
   { id: 'facebook', nombre: 'Facebook', dominios: ['facebook.com', 'fb.watch'] },
 ];
 
+const num = (v, def) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : def;
+};
+
+// Acepta "tiktok.com/..." sin esquema, quita <> y rechaza espacios/largos.
+function normalizarUrl(texto) {
+  if (typeof texto !== 'string') return null;
+  let t = texto.trim().replace(/^<+|>+$/g, '');
+  if (!t || t.length > 2048 || /\s/.test(t)) return null;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(t)) t = 'https://' + t;
+  return t;
+}
+
 // Devuelve el host en minúsculas si es un http(s) sin usuario:clave,
 // o null si no es un link web válido (así "--exec=..." o "file://" no pasan).
 function hostDe(url) {
-  if (typeof url !== 'string') return null;
+  const normal = normalizarUrl(url);
+  if (!normal) return null;
   try {
-    const u = new URL(url);
+    const u = new URL(normal);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
     if (u.username || u.password) return null;
-    return u.hostname.toLowerCase();
-  } catch {
-    return null;
-  }
+    return u.hostname.toLowerCase().replace(/\.$/, '');
+  } catch { return null; }
 }
 
 function detectarPlataforma(url) {
@@ -63,121 +86,190 @@ function detectarPlataforma(url) {
 }
 
 // ¿Es un link válido de una plataforma soportada?
-function esUrlVideo(url) {
-  return detectarPlataforma(url) !== null;
+function esUrlVideo(url) { return detectarPlataforma(url) !== null; }
+
+function mimePorExtension(ruta) {
+  const ext = path.extname(String(ruta || '')).slice(1).toLowerCase();
+  return MIME_POR_EXT[ext] || 'application/octet-stream';
 }
 
 // Cuántas descargas pueden correr a la vez (para no saturar
 // RAM/disco si varios piden videos al mismo tiempo).
 let descargasActivas = 0;
-function maxSimultaneas() {
-  return config.DESCARGA_MAX_SIMULTANEAS || 2;
-}
+function maxSimultaneas() { return num(config.DESCARGA_MAX_SIMULTANEAS, 2); }
 
+function hayCupoDescarga() { return descargasActivas < maxSimultaneas(); }
+
+// Orden: config > env > 'yt-dlp'. Una ruta con carpetas se resuelve contra la
+// raíz del bot (no contra el cwd). Un nombre suelto se busca primero en la
+// raíz del bot (yt-dlp / yt-dlp.exe) y si no, en el PATH.
 function binYtDlp() {
-  return config.YT_DLP_BIN || process.env.YT_DLP_BIN || 'yt-dlp';
+  const bin = String(config.YT_DLP_BIN || process.env.YT_DLP_BIN || 'yt-dlp')
+    .trim().replace(/^["']|["']$/g, '');
+  if (/[\\/]/.test(bin)) return path.isAbsolute(bin) ? bin : path.resolve(RAIZ, bin);
+  for (const candidato of [path.join(RAIZ, bin), path.join(RAIZ, bin + '.exe')]) {
+    try { if (fs.statSync(candidato).isFile()) return candidato; } catch { /* sigue */ }
+  }
+  return bin;
 }
 
-// Corre yt-dlp y devuelve el stdout. Rechaza si tarda más
-// de timeoutMs o si yt-dlp falla.
+// Corre yt-dlp y devuelve { stdout, stderr }. Rechaza si tarda más
+// de timeoutMs o si yt-dlp falla (con stdout/stderr pegados al error
+// para traducirlo después).
 function correrYtDlp(args, timeoutMs) {
   return new Promise((resolve, reject) => {
-    execFile(binYtDlp(), args, { timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) {
-        const detalle = (stderr || err.message || '').trim().split('\n').slice(-2).join(' ');
-        reject(new Error(detalle || err.message));
-        return;
-      }
-      resolve(stdout);
-    });
+    execFile(
+      binYtDlp(), args,
+      { timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 10 * 1024 * 1024, windowsHide: true },
+      (err, stdout, stderr) => {
+        if (err) { err.stdout = stdout; err.stderr = stderr; reject(err); return; }
+        resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
+      },
+    );
   });
 }
 
+// Versión de yt-dlp si responde, null si no está o no ejecuta.
+// Se usa al arrancar para avisar en consola (index.js).
+async function versionYtDlp(timeoutMs = 10000) {
+  try { return (await correrYtDlp(['--version'], timeoutMs)).stdout.trim() || null; }
+  catch { return null; }
+}
+
+// Mensajes claros para el chat. El detalle crudo SOLO va a la consola:
+// el stderr de yt-dlp puede traer rutas locales y detalles de cookies,
+// y eso no se le muestra a cualquiera que use !dl.
+function traducirError(err, { timeoutMs, maxMB }) {
+  const codigo = err && err.code;
+  if (codigo === 'ENOENT' || codigo === 'EACCES') {
+    console.error(`[DL] No pude ejecutar yt-dlp (${binYtDlp()}): ${err.message}`);
+    return 'El descargador (yt-dlp) no está instalado o no se puede ejecutar en este equipo. Avísale al dueño del bot.';
+  }
+  if (err && (err.killed || err.signal)) {
+    return `Se tardó más de ${Math.round(timeoutMs / 1000)} s y lo cancelé. Puede que la plataforma esté bloqueando al bot; prueba más tarde o con otro link.`;
+  }
+  const crudo = `${(err && err.stderr) || ''}\n${(err && err.stdout) || ''}\n${(err && err.message) || ''}`;
+  console.error(`[DL] yt-dlp falló: ${crudo.trim().split('\n').slice(-3).join(' | ').slice(0, 400)}`);
+  const t = crudo.toLowerCase();
+  if (t.includes('max-filesize')) return `El video pesa más del máximo permitido (${maxMB} MB), we.`;
+  if (/sign in to confirm|not a bot/.test(t)) return 'YouTube me pidió comprobar que no soy bot (pasa mucho desde servidores). Prueba con otra plataforma o más tarde.';
+  if (/http error 429|too many requests|rate.?limit/.test(t)) return 'La plataforma me está limitando por exceso de peticiones. Espera un rato y reintenta.';
+  if (/http error 403|forbidden/.test(t)) return 'La plataforma bloqueó la descarga (403). Puede ser bloqueo al servidor del bot.';
+  if (/not available in your country|geo.?restrict|blocked in your country/.test(t)) return 'Ese video está bloqueado en la región donde corre el bot.';
+  if (/private|login|log in|sign in|cookies|authentication/.test(t)) return 'El video es privado o pide iniciar sesión, we.';
+  if (/unavailable|has been removed|does not exist|http error 404|unsupported url|no video/.test(t)) return 'El video no está disponible o ya lo borraron, we.';
+  if (/timed out|timeout|getaddrinfo|network is unreachable|connection (reset|refused)|unable to download webpage|temporary failure/.test(t)) return 'No pude conectarme a la plataforma (red o bloqueo). Intenta otra vez en un rato.';
+  return 'La plataforma no me dejó bajar ese video, we.';
+}
+
+function archivosDescargados(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true })
+    .filter((e) => e.isFile() && !EXT_INCOMPLETAS.has(path.extname(e.name).toLowerCase()))
+    .map((e) => path.join(dir, e.name));
+}
+
 /**
- * Descarga un video. Devuelve { ruta, plataforma, tamanoMB, extension }.
+ * Descarga un video. Devuelve { ruta, plataforma, tamanoMB, extension, mimetype }.
  * La ruta es temporal: quien la recibe debe borrarla con
  * borrarDescarga() después de mandarla (index.js ya lo hace).
  * Lanza Error si el link no es soportado, si hay demasiadas
  * descargas a la vez, si yt-dlp falla o si el video pesa más
- * que DESCARGA_MAX_MB.
+ * que DESCARGA_MAX_MB. `opciones.ejecutor` es solo para pruebas.
  */
 async function descargarVideo(url, opciones = {}) {
-  const plataforma = detectarPlataforma(url);
-  if (!plataforma || !esUrlVideo(url)) {
-    throw new Error('Ese link no es de TikTok, YouTube, Instagram o Facebook.');
-  }
-  if (descargasActivas >= maxSimultaneas()) {
-    throw new Error('Ya estoy bajando otros videos, we. Espérame tantito y vuelve a intentar.');
-  }
-  const maxMB = opciones.maxMB || config.DESCARGA_MAX_MB || 100;
-  const timeoutMs = opciones.timeoutMs || config.DESCARGA_TIMEOUT_MS || 180000;
-
+  const urlNormal = normalizarUrl(url);
+  const plataforma = urlNormal && detectarPlataforma(urlNormal);
+  if (!plataforma) throw new Error('Ese link no es de TikTok, YouTube, Instagram o Facebook.');
+  if (!hayCupoDescarga()) throw new Error('Ya estoy bajando otros videos, we. Espérame tantito y vuelve a intentar.');
+  const maxMB = num(opciones.maxMB, num(config.DESCARGA_MAX_MB, 100));
+  const timeoutMs = num(opciones.timeoutMs, num(config.DESCARGA_TIMEOUT_MS, 180000));
+  const alto = num(config.DESCARGA_MAX_ALTURA, 720);
+  const ejecutar = opciones.ejecutor || correrYtDlp;
+  limpiarDescargasViejas();
   descargasActivas++;
   let dirTmp = null;
   try {
     // Carpeta temporal única por descarga (se borra junto al archivo).
     // Va dentro del try: si falla, el finally igual baja el contador.
-    dirTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pochetinxd-dl-'));
+    dirTmp = fs.mkdtempSync(path.join(os.tmpdir(), PREFIJO_TMP));
     const args = [
-      '-f', 'best[height<=720]/best',
-      '--no-playlist',
-      '--no-warnings',
+      '--ignore-config', '--no-playlist', '--playlist-items', '1', '--no-warnings',
+      '--socket-timeout', '20', '--retries', '3', '--extractor-retries', '2',
       // Corta la descarga si pasa del máximo (antes se bajaba todo y
       // recién después se revisaba el tamaño).
       '--max-filesize', `${maxMB}M`,
+      '-f', `best[ext=mp4][height<=${alto}]/best[height<=${alto}]/best`,
       '-o', path.join(dirTmp, 'video.%(ext)s'),
     ];
     // Cookies opcionales para TikTok/IG/FB que piden login.
-    const cookies = config.COOKIES_FILE || './cookies.txt';
-    if (cookies && fs.existsSync(cookies)) args.push('--cookies', cookies);
+    const cookies = path.resolve(RAIZ, config.COOKIES_FILE || 'cookies.txt');
+    if (fs.existsSync(cookies)) args.push('--cookies', cookies);
     // '--' evita que un link raro se interprete como opción de yt-dlp.
-    args.push('--', url);
-
-    await correrYtDlp(args, timeoutMs);
-
-    const archivos = fs.readdirSync(dirTmp)
-      .map((n) => path.join(dirTmp, n))
-      .filter((p) => fs.statSync(p).isFile());
+    args.push('--', urlNormal);
+    let salida;
+    try { salida = await ejecutar(args, timeoutMs); }
+    catch (err) { throw new Error(traducirError(err, { timeoutMs, maxMB })); }
+    const archivos = archivosDescargados(dirTmp);
     if (!archivos.length) {
+      // --max-filesize puede terminar con código 0 y sin archivo:
+      // no es "link privado", es que el video pesa más del máximo.
+      const texto = `${(salida && salida.stdout) || ''}\n${(salida && salida.stderr) || ''}`.toLowerCase();
+      if (texto.includes('max-filesize')) throw new Error(`El video pesa más del máximo permitido (${maxMB} MB), we.`);
       throw new Error('No se pudo bajar el video, we. El link a lo mejor es privado o la plataforma lo bloqueó.');
     }
     // Si quedó más de un archivo, nos quedamos con el más grande.
     archivos.sort((a, b) => fs.statSync(b).size - fs.statSync(a).size);
     const ruta = archivos[0];
     const bytes = fs.statSync(ruta).size;
+    if (bytes === 0) throw new Error('La descarga salió vacía, we. Intenta otra vez.');
     const tamanoMB = bytes / (1024 * 1024);
-    if (tamanoMB > maxMB) {
-      borrarDescarga(ruta);
-      throw new Error(`El video pesa ${tamanoMB.toFixed(1)} MB y el máximo es ${maxMB} MB, we.`);
-    }
-    return { ruta, plataforma, tamanoMB, extension: path.extname(ruta).slice(1) || 'mp4' };
+    if (tamanoMB > maxMB) throw new Error(`El video pesa ${tamanoMB.toFixed(1)} MB y el máximo es ${maxMB} MB, we.`);
+    return {
+      ruta, plataforma, tamanoMB,
+      extension: (path.extname(ruta).slice(1) || 'mp4').toLowerCase(),
+      mimetype: mimePorExtension(ruta),
+    };
   } catch (err) {
     // Limpieza: no dejar basura si falló a la mitad.
-    if (dirTmp) {
-      try { fs.rmSync(dirTmp, { recursive: true, force: true }); } catch { /* mejor esfuerzo */ }
-    }
+    if (dirTmp) { try { fs.rmSync(dirTmp, { recursive: true, force: true }); } catch { /* mejor esfuerzo */ } }
     throw err;
   } finally {
     descargasActivas--;
   }
 }
 
+const igualRuta = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+
 // Borra el archivo descargado y su carpeta temporal. Solo toca
-// rutas dentro de las carpetas temporales del bot, por seguridad.
+// carpetas pochetinxd-dl-* que cuelgan DIRECTO de os.tmpdir(),
+// por seguridad (un startsWith suelto dejaba pasar /tmpX/...).
 function borrarDescarga(ruta) {
   try {
     if (!ruta || typeof ruta !== 'string') return;
-    const tmp = os.tmpdir();
-    if (!ruta.startsWith(tmp) || !ruta.includes('pochetinxd-dl-')) return;
-    const dir = path.dirname(ruta);
+    const tmp = path.resolve(os.tmpdir());
+    const dir = path.resolve(path.dirname(ruta));
+    if (!igualRuta(path.dirname(dir), tmp)) return;
+    if (!path.basename(dir).startsWith(PREFIJO_TMP)) return;
     fs.rmSync(dir, { recursive: true, force: true });
+  } catch (err) { console.warn('[DL] no pude borrar el temporal:', err.message); }
+}
+
+// Barre carpetas huérfanas (proceso muerto, error antes del finally).
+// Solo borra las más viejas que maxEdadMs; al arrancar se llama
+// con 0 porque ahí no hay descargas activas.
+function limpiarDescargasViejas(maxEdadMs = 30 * 60 * 1000) {
+  try {
+    const tmp = os.tmpdir();
+    const limite = Date.now() - maxEdadMs;
+    for (const e of fs.readdirSync(tmp, { withFileTypes: true })) {
+      if (!e.isDirectory() || !e.name.startsWith(PREFIJO_TMP)) continue;
+      const dir = path.join(tmp, e.name);
+      try { if (fs.statSync(dir).mtimeMs <= limite) fs.rmSync(dir, { recursive: true, force: true }); } catch { /* sigue */ }
+    }
   } catch { /* mejor esfuerzo */ }
 }
 
 module.exports = {
-  detectarPlataforma,
-  esUrlVideo,
-  descargarVideo,
-  borrarDescarga,
-  PLATAFORMAS,
+  PLATAFORMAS, normalizarUrl, detectarPlataforma, esUrlVideo, mimePorExtension,
+  hayCupoDescarga, binYtDlp, versionYtDlp, descargarVideo, borrarDescarga, limpiarDescargasViejas,
 };
