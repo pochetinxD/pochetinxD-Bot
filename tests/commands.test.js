@@ -6,6 +6,9 @@ const assert = require('node:assert/strict');
 
 const { procesarComando } = require('../src/commands');
 const config = require('../config');
+const bienvenida = require('../src/bienvenida');
+const muteados = require('../src/muteados');
+const store = require('../src/store');
 
 describe('comandos (nombres y respuestas básicas)', () => {
   it('!ping responde pong', async () => {
@@ -173,3 +176,176 @@ describe('comandos (nombres y respuestas básicas)', () => {
     assert.equal(await procesarComando('hola, qué onda', {}), null);
   });
 });
+
+// ---- Grupo v1.1.2: !del, bienvenida/despedida y !mute ----
+// Los comandos de bienvenida y mute escriben en data/:
+// se borran los archivos al terminar (mismo patrón que
+// tests/group.test.js).
+describe('comandos de grupo v1.1.2 (!del, bienvenida, mute)', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { after } = require('node:test');
+
+  const GID = '9999999999-1111111111@g.us';
+  const BOT = '5219999999999@s.whatsapp.net';
+  const ADMIN = '5212222222222@s.whatsapp.net';
+  const NORMAL = '5213333333333@s.whatsapp.net';
+
+  function metaGrupo() {
+    return {
+      id: GID,
+      subject: 'Grupo de prueba',
+      creation: 1700000000,
+      desc: 'prueba',
+      participants: [
+        { id: BOT, admin: 'admin' },
+        { id: ADMIN, admin: 'admin' },
+        { id: '5212222222223@s.whatsapp.net', admin: 'admin' },
+        { id: NORMAL, admin: null },
+      ],
+    };
+  }
+
+  function ctxAdmin(extra = {}) {
+    return {
+      jid: GID, sender: ADMIN, esDueno: false, isGroup: true, isAdmin: true, isBotAdmin: true,
+      sock: { user: { id: BOT }, sendMessage: async () => {} },
+      metaGrupo: metaGrupo(), msg: {}, ...extra,
+    };
+  }
+
+  function ctxCitado(participante, sock) {
+    return ctxAdmin({
+      sock: sock || { user: { id: BOT }, sendMessage: async () => {} },
+      msg: { message: { extendedTextMessage: { contextInfo: { participant: participante, quotedMessage: { conversation: 'hola' }, stanzaId: 'MSG123' } } } },
+    });
+  }
+
+  after(() => {
+    store.clearCache();
+    for (const nombre of ['bienvenida.json', 'muteados.json']) {
+      try { fs.unlinkSync(path.join(store.DATA_DIR, nombre)); } catch { /* no existía */ }
+    }
+  });
+
+  it('el menú incluye los comandos nuevos de grupo', async () => {
+    const menu = await procesarComando('!menu', {});
+    for (const cmd of ['!del', '!mute', '!unmute', '!mutelist', '!welcome', '!bye', '!setwelcome', '!setbye', '!viewconf']) {
+      assert.ok(menu.text.includes(cmd), `el menú debería incluir ${cmd}`);
+    }
+  });
+
+  it('!del sin citado responde cómo se usa y no borra nada', async () => {
+    const enviados = [];
+    const sock = { user: { id: BOT }, sendMessage: async (jid, c) => { enviados.push(c); } };
+    const r = await procesarComando('!del', ctxAdmin({ sock }));
+    assert.match(r, /Responde el mensaje/);
+    assert.equal(enviados.length, 0, 'sin citado no se debe llamar a Baileys');
+  });
+
+  it('!del con citado borra ese mensaje con su stanzaId', async () => {
+    const enviados = [];
+    const sock = { user: { id: BOT }, sendMessage: async (jid, c) => { enviados.push({ jid, c }); } };
+    const r = await procesarComando('!del', ctxCitado(NORMAL, sock));
+    assert.equal(r, '🗑️ Borrado.');
+    assert.equal(enviados.length, 1);
+    assert.equal(enviados[0].c.delete.id, 'MSG123');
+    assert.equal(enviados[0].c.delete.participant, NORMAL);
+    assert.equal(enviados[0].c.delete.remoteJid, GID);
+  });
+
+  it('!del fuera de grupo se rechaza', async () => {
+    const r = await procesarComando('!del', { isGroup: false, isAdmin: true, isBotAdmin: true, sock: {}, msg: {} });
+    assert.match(r, /solo funciona en grupos/);
+  });
+
+  it('!del sin ser admin se rechaza', async () => {
+    const r = await procesarComando('!del', ctxAdmin({ isAdmin: false }));
+    assert.match(r, /solo lo hacen los admins/);
+  });
+
+  it('!welcome on/off solo lo hacen los admins y guarda el estado', async () => {
+    const rNoAdmin = await procesarComando('!welcome on', ctxAdmin({ isAdmin: false }));
+    assert.match(rNoAdmin, /solo lo hacen los admins/);
+    assert.match(await procesarComando('!welcome on', ctxAdmin()), /activada/);
+    assert.equal(bienvenida.obtenerConfig(GID).welcome.on, true);
+    assert.match(await procesarComando('!welcome off', ctxAdmin()), /desactivada/);
+    assert.equal(bienvenida.obtenerConfig(GID).welcome.on, false);
+    // Sin on/off, dice el estado actual.
+    assert.match(await procesarComando('!welcome', ctxAdmin()), /desactivada/);
+  });
+
+  it('!bye on/off y !setbye guardan la despedida', async () => {
+    assert.match(await procesarComando('!bye on', ctxAdmin()), /activada/);
+    assert.equal(bienvenida.obtenerConfig(GID).bye.on, true);
+    assert.match(await procesarComando('!setbye @usuario se fue de @grupo', ctxAdmin()), /guardado/);
+    assert.equal(
+      bienvenida.textoDespedida('5213333333333', 'Grupo de prueba', GID),
+      '5213333333333 se fue de Grupo de prueba',
+    );
+  });
+
+  it('!setwelcome sin texto pide el texto y no guarda nada', async () => {
+    const r = await procesarComando('!setwelcome', ctxAdmin());
+    assert.match(r, /Pásame el texto/);
+  });
+
+  it('!viewconf muestra bienvenida, despedida y antilink', async () => {
+    const r = await procesarComando('!viewconf', ctxAdmin());
+    assert.match(r, /Bienvenida:/);
+    assert.match(r, /Despedida:/);
+    assert.match(r, /Antilink:/);
+  });
+
+  it('!mute con duración inválida se rechaza sin mutear', async () => {
+    const r = await procesarComando('!mute abc', ctxCitado(NORMAL));
+    assert.match(r, /no se entiende/);
+    assert.equal(muteados.estaMuteado(GID, '5213333333333'), null);
+  });
+
+  it('!mute sin duración mutea 60 min y !mutelist lo muestra', async () => {
+    const r = await procesarComando('!mute', ctxCitado(NORMAL));
+    assert.match(r.text, /muteado por 1h/);
+    const hasta = muteados.estaMuteado(GID, '5213333333333');
+    assert.ok(hasta && hasta - Date.now() > 59 * 60 * 1000);
+    const lista = await procesarComando('!mutelist', ctxAdmin());
+    assert.match(lista.text, /5213333333333/);
+    assert.match(lista.text, /1h/);
+  });
+
+  it('!mute 10m mutea 10 minutos', async () => {
+    const r = await procesarComando('!mute 10m', ctxCitado(NORMAL));
+    assert.match(r.text, /muteado por 10m/);
+    const hasta = muteados.estaMuteado(GID, '5213333333333');
+    assert.ok(hasta - Date.now() > 9 * 60 * 1000 && hasta - Date.now() <= 10 * 60 * 1000);
+  });
+
+  it('!mute al bot está protegido y no lo mutea', async () => {
+    const r = await procesarComando('!mute', ctxCitado(BOT));
+    assert.match(r, /No puedo mutearlo: al bot/);
+    assert.equal(muteados.estaMuteado(GID, '5219999999999'), null);
+  });
+
+  it('!mute a un admin solo lo puede hacer el dueño', async () => {
+    // El que mutea es OTRO admin (no el dueño ni él mismo).
+    const ctx = ctxCitado(ADMIN);
+    ctx.sender = '5212222222223@s.whatsapp.net';
+    const r = await procesarComando('!mute', ctx);
+    assert.match(r, /solo el dueño puede mutear a un admin/);
+    assert.equal(muteados.estaMuteado(GID, '5212222222222'), null);
+  });
+
+  it('!unmute quita el mute y avisa si ni estaba', async () => {
+    const r = await procesarComando('!unmute', ctxCitado(NORMAL));
+    assert.match(r.text, /ya puede hablar/);
+    assert.equal(muteados.estaMuteado(GID, '5213333333333'), null);
+    const r2 = await procesarComando('!unmute', ctxCitado(NORMAL));
+    assert.match(r2, /ni estaba muteado/);
+  });
+
+  it('!mutelist vacío dice que nadie está muteado', async () => {
+    const r = await procesarComando('!mutelist', ctxAdmin());
+    assert.match(r, /Nadie está muteado/);
+  });
+});
+

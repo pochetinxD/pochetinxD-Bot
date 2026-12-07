@@ -135,7 +135,7 @@ describe('respaldo: restaurarRespaldo', () => {
   });
 
   it('tras restaurar, store.load devuelve los datos nuevos (la caché no se queda vieja)', () => {
-    // No se usa restaurarRespaldo aquí porque solo acepta los 6
+    // No se usa restaurarRespaldo aquí porque solo acepta los 8
     // nombres reales y no se va a pisar data real en una prueba:
     // se prueba el mecanismo en el que se apoya (store.save
     // actualiza caché y disco a la vez).

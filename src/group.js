@@ -88,17 +88,19 @@ async function estaEnGrupo(ctx, jid) {
   }
 }
 
-// Protegidos contra expulsión: el bot, el dueño y el creador del grupo.
+// Protegidos contra expulsión y mute: el bot, el dueño y el creador del grupo.
 // Devuelve un texto con el motivo, o null si no está protegido.
-// `accion` es 'kick' | 'demote' | 'warn'.
+// `accion` es 'kick' | 'mute' | 'demote' | 'warn'.
 async function protegido(ctx, objetivoJid, accion) {
   // mismaIdentidad: el bot / dueño se reconoce aunque venga en @lid.
   if (ctx.sock?.user?.id && mismaIdentidad(objetivoJid, ctx.sock.user.id)) return 'al bot no, we';
   if (mismaIdentidad(objetivoJid, config.OWNER_NUMBER)) return 'al dueño no se le toca, we';
   const rol = await rolEnGrupo(ctx, objetivoJid);
   if (rol === 'superadmin') return 'es el creador del grupo, no se le toca';
-  if (accion === 'kick' && rol === 'admin' && !ctx.esDueno) {
-    return 'es admin del grupo: solo el dueño puede expulsar a un admin';
+  if ((accion === 'kick' || accion === 'mute') && rol === 'admin' && !ctx.esDueno) {
+    return accion === 'mute'
+      ? 'es admin del grupo: solo el dueño puede mutear a un admin'
+      : 'es admin del grupo: solo el dueño puede expulsar a un admin';
   }
   if (accion === 'demote' && rol !== 'admin' && rol !== 'superadmin') {
     return 'ni es admin, we';
@@ -316,5 +318,5 @@ module.exports = {
   advertir, verAvisos, quitarAviso,
   expulsar, promover, degradar,
   mencionarATodos, infoGrupo, abrirGrupo, cerrarGrupo, enlaceGrupo,
-  rolEnGrupo, estaEnGrupo,
+  rolEnGrupo, estaEnGrupo, protegido,
 };

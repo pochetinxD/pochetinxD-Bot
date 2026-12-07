@@ -10,6 +10,8 @@ Bot propio de WhatsApp con [Baileys](https://github.com/WhiskeySockets/Baileys) 
 - `src/antispam.js` — el sistema antispam (el corazón del bot)
 - `src/commands.js` — router de todos los comandos
 - `src/group.js` — comandos de grupo: kick, warns, tagall, antilink
+- `src/bienvenida.js` — bienvenida/despedida al entrar/salir del grupo
+- `src/muteados.js` — mute por tiempo en grupo (!mute/!unmute/!mutelist)
 - `src/economy.js` — monedas, daily, trabajo, apuestas, tienda (local)
 - `src/gacha.js` — gacha con 12 personajes inventados (solo texto)
 - `src/level.js` — XP por mensaje y niveles
@@ -76,6 +78,15 @@ Cada mensaje que pasa el antispam da 5–15 XP. Al subir de nivel el bot te avis
 | `!open` / `!close` | Abrir/cerrar el grupo |
 | `!link` | Link de invitación |
 | `!antilink on/off` | Borrar links de no-admins |
+| `!del` | Borrar el mensaje citado (responde el mensaje) |
+| `!mute @usuario [10m\|1h]` | Mutear (default 60 min, máx 24h; sus mensajes se borran en silencio) |
+| `!unmute @usuario` | Quitar el mute |
+| `!mutelist` | Quién está muteado y cuánto le queda |
+| `!welcome on/off` | Saludar al que entra al grupo |
+| `!bye on/off` | Despedir al que sale del grupo |
+| `!setwelcome <texto>` | Texto de bienvenida (`@usuario` = número, `@grupo` = nombre del grupo) |
+| `!setbye <texto>` | Texto de despedida (mismos marcadores) |
+| `!viewconf` | Ver bienvenida, despedida y antilink del grupo |
 
 ### 🤖 Bot
 

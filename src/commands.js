@@ -29,6 +29,9 @@ const gacha = require('./gacha');
 const nivel = require('./level');
 const afk = require('./afk');
 const grupo = require('./group');
+const bienvenida = require('./bienvenida');
+const muteados = require('./muteados');
+const { mismaIdentidad } = require('./groupmeta');
 const respaldo = require('./respaldo');
 
 const PREFIX = config.PREFIX;
@@ -83,6 +86,14 @@ function menuTexto() {
     `${PREFIX}open / ${PREFIX}close — abrir/cerrar el grupo`,
     `${PREFIX}link — link de invitación`,
     `${PREFIX}antilink on/off — borrar links de no-admins`,
+    `${PREFIX}del — borrar el mensaje citado (responde el mensaje)`,
+    `${PREFIX}mute @usuario [10m|1h] — mutear (default 60 min, máx 24h)`,
+    `${PREFIX}unmute @usuario — quitar el mute`,
+    `${PREFIX}mutelist — quién está muteado`,
+    `${PREFIX}welcome on/off — saludar al que entra`,
+    `${PREFIX}bye on/off — despedir al que sale`,
+    `${PREFIX}setwelcome / ${PREFIX}setbye <texto> — cambiar los textos (@usuario, @grupo)`,
+    `${PREFIX}viewconf — ver bienvenida, despedida y antilink`,
     '',
     '🤖 *Bot*',
     `${PREFIX}ping — pong, para probar que ando vivo`,
@@ -117,7 +128,7 @@ function infoTexto() {
     '• Economía: monedas, daily, trabajo, apuestas, tienda',
     '• Gacha: 12 personajes inventados, solo texto',
     '• Niveles: XP por mensaje, AFK',
-    '• Grupo: kick, warns, tagall, antilink, abrir/cerrar',
+    '• Grupo: kick, warns, tagall, antilink, abrir/cerrar, del, mute, bienvenida/despedida',
     '',
     'Límites antispam:',
     `• ${config.MAX_MSG_PER_MIN} msg/min, ${config.MAX_MSG_PER_10MIN} msg/10min`,
@@ -156,6 +167,24 @@ function soloAdmin(ctx) {
 
 function necesitaBotAdmin(ctx) {
   if (!ctx.isBotAdmin) return 'No soy admin del grupo, no puedo hacer eso. Hazme admin primero.';
+  return null;
+}
+
+// El mensaje citado de una respuesta: viene en el contextInfo del
+// texto, o del caption si se respondió una foto, video, documento
+// o audio. Sin citado no hay nada que borrar ni a quién apuntar.
+function mensajeCitado(msg) {
+  const m = msg?.message || {};
+  const contextos = [
+    m.extendedTextMessage?.contextInfo,
+    m.imageMessage?.contextInfo,
+    m.videoMessage?.contextInfo,
+    m.documentMessage?.contextInfo,
+    m.audioMessage?.contextInfo,
+  ];
+  for (const ctx of contextos) {
+    if (ctx?.quotedMessage && ctx?.stanzaId) return ctx;
+  }
   return null;
 }
 
@@ -586,6 +615,123 @@ async function procesarComando(texto, ctx = {}) {
       }
       const activo = grupo.esAntilinkActivo(ctx.jid);
       return `Antilink: ${activo ? 'activado ✅' : 'desactivado ❌'}. Usa ${PREFIX}antilink on/off.`;
+    }
+
+    case 'del':
+    case 'delete': {
+      const err = soloAdmin(ctx); if (err) return err;
+      const errBot = necesitaBotAdmin(ctx); if (errBot) return errBot;
+      const citado = mensajeCitado(ctx.msg);
+      if (!citado) return `Responde el mensaje que quieres borrar, we. Ej: responde un mensaje con ${PREFIX}del`;
+      // La llave del mensaje citado: su stanzaId y quién lo mandó
+      // (participant). Sin participant es mensaje propio del bot.
+      const clave = { remoteJid: ctx.jid, id: citado.stanzaId };
+      if (citado.participant) clave.participant = citado.participant;
+      try {
+        await ctx.sock.sendMessage(ctx.jid, { delete: clave });
+        return '🗑️ Borrado.';
+      } catch {
+        return 'No pude borrarlo. Revisa que yo sea admin y que el mensaje no sea muy viejo.';
+      }
+    }
+
+    // ---- Bienvenida / despedida (solo admins) ----
+    case 'welcome':
+    case 'bienvenida': {
+      const err = soloAdmin(ctx); if (err) return err;
+      const sub = (args[0] || '').toLowerCase();
+      if (sub === 'on' || sub === 'encender') {
+        bienvenida.ponerBienvenida(ctx.jid, true);
+        return '👋 Bienvenida activada: saludaré al que entre al grupo.';
+      }
+      if (sub === 'off' || sub === 'apagar') {
+        bienvenida.ponerBienvenida(ctx.jid, false);
+        return '👋 Bienvenida desactivada.';
+      }
+      const cfg = bienvenida.obtenerConfig(ctx.jid);
+      return `Bienvenida: ${cfg.welcome.on ? 'activada ✅' : 'desactivada ❌'}. Usa ${PREFIX}welcome on/off.`;
+    }
+
+    case 'bye':
+    case 'despedida': {
+      const err = soloAdmin(ctx); if (err) return err;
+      const sub = (args[0] || '').toLowerCase();
+      if (sub === 'on' || sub === 'encender') {
+        bienvenida.ponerDespedida(ctx.jid, true);
+        return '👋 Despedida activada: despediré al que se salga del grupo.';
+      }
+      if (sub === 'off' || sub === 'apagar') {
+        bienvenida.ponerDespedida(ctx.jid, false);
+        return '👋 Despedida desactivada.';
+      }
+      const cfg = bienvenida.obtenerConfig(ctx.jid);
+      return `Despedida: ${cfg.bye.on ? 'activada ✅' : 'desactivada ❌'}. Usa ${PREFIX}bye on/off.`;
+    }
+
+    case 'setwelcome': {
+      const err = soloAdmin(ctx); if (err) return err;
+      const texto = args.join(' ').trim();
+      if (!texto) return `Pásame el texto, we. Puedes usar @usuario (el número) y @grupo (el nombre del grupo). Ej: ${PREFIX}setwelcome ¡Órale @usuario! Bienvenido a @grupo`;
+      bienvenida.ponerTextoBienvenida(ctx.jid, texto);
+      return `👋 Texto de bienvenida guardado:\n${texto}`;
+    }
+
+    case 'setbye': {
+      const err = soloAdmin(ctx); if (err) return err;
+      const texto = args.join(' ').trim();
+      if (!texto) return `Pásame el texto, we. Puedes usar @usuario (el número) y @grupo (el nombre del grupo). Ej: ${PREFIX}setbye @usuario se fue de @grupo, ni modo`;
+      bienvenida.ponerTextoDespedida(ctx.jid, texto);
+      return `👋 Texto de despedida guardado:\n${texto}`;
+    }
+
+    case 'viewconf':
+    case 'verconf': {
+      const err = soloAdmin(ctx); if (err) return err;
+      return bienvenida.verConfig(ctx.jid, grupo.esAntilinkActivo(ctx.jid));
+    }
+
+    // ---- Mute por tiempo (solo admins) ----
+    case 'mute':
+    case 'mutear': {
+      const err = soloAdmin(ctx); if (err) return err;
+      const errBot = necesitaBotAdmin(ctx); if (errBot) return errBot;
+      const objetivoJid = grupo.objetivo(ctx.msg, args);
+      if (!objetivoJid) return '¿A quién muteo? Responde su mensaje, menciónalo o pon su número. Puedes poner duración: 10m, 1h o 30 (minutos).';
+      // La duración es el primer arg si el objetivo vino por cita o
+      // mención, o el segundo si vino como número escrito.
+      const ctxInfo = ctx.msg?.message?.extendedTextMessage?.contextInfo;
+      const durTexto = (ctxInfo?.participant || ctxInfo?.mentionedJid?.[0]) ? args[0] : args[1];
+      const dur = muteados.parseDuracion(durTexto);
+      if (!dur) return 'Esa duración no se entiende, we. Usa algo como 10m, 1h o 30 (minutos). Máx 24h.';
+      if (mismaIdentidad(objetivoJid, ctx.sender)) return 'No te mutes a ti mismo, we.';
+      // Mismo criterio que !kick: al bot, al dueño y al creador
+      // nunca; a un admin solo lo mutea el dueño.
+      const motivoProtegido = await grupo.protegido(ctx, objetivoJid, 'mute');
+      if (motivoProtegido) return `No puedo mutearlo: ${motivoProtegido}.`;
+      const enGrupo = await grupo.estaEnGrupo(ctx, objetivoJid);
+      if (enGrupo === false) return 'Esa persona ya no está en el grupo, we.';
+      const num = numeroDe(objetivoJid);
+      muteados.mutear(ctx.jid, num, dur.ms);
+      return { text: `🔇 @${num} muteado por ${muteados.formatearQueda(dur.ms)}${dur.capado ? ' (lo dejé en 24h, que es el máximo)' : ''}. Sus mensajes se van a borrar hasta que se le pase.`, mentions: [objetivoJid] };
+    }
+
+    case 'unmute':
+    case 'desmutear': {
+      const err = soloAdmin(ctx); if (err) return err;
+      const objetivoJid = grupo.objetivo(ctx.msg, args);
+      if (!objetivoJid) return '¿A quién desmuteo? Responde su mensaje, menciónalo o pon su número.';
+      const num = numeroDe(objetivoJid);
+      if (!muteados.desmutear(ctx.jid, num)) return `@${num} ni estaba muteado, we.`;
+      return { text: `🔊 @${num} ya puede hablar de nuevo.`, mentions: [objetivoJid] };
+    }
+
+    case 'mutelist':
+    case 'muteados': {
+      if (!ctx.isGroup) return 'Eso solo funciona en grupos, we.';
+      const lista = muteados.listaMuteados(ctx.jid);
+      if (!lista.length) return 'Nadie está muteado en este grupo. Todo tranqui.';
+      const lineas = lista.map((m) => `• @${m.numero}: le quedan ${muteados.formatearQueda(m.quedaMs)}`);
+      return { text: ['🔇 *Muteados en este grupo*', '', ...lineas].join('\n'), mentions: lista.map((m) => `${m.numero}@s.whatsapp.net`) };
     }
 
     default:

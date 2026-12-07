@@ -33,7 +33,9 @@ const { procesarComando } = require('./src/commands');
 const nivelMod = require('./src/level');
 const afkMod = require('./src/afk');
 const { esAntilinkActivo, tieneLink } = require('./src/group');
-const { obtenerMetaGrupo, mismaIdentidad, buscarParticipante } = require('./src/groupmeta');
+const bienvenida = require('./src/bienvenida');
+const muteados = require('./src/muteados');
+const { obtenerMetaGrupo, mismaIdentidad, buscarParticipante, numeroTelefonoDe } = require('./src/groupmeta');
 const { flushAll } = require('./src/store');
 const { borrarDescarga, mimePorExtension, versionYtDlp, limpiarDescargasViejas } = require('./src/descargas');
 const { descargarClasificados } = require('./src/clasificados');
@@ -294,6 +296,31 @@ async function conectar() {
           }
         }
 
+        // 1a) MUTEADOS (solo grupos): si el remitente está muteado en
+        // este grupo, su mensaje se borra en silencio y no se procesa
+        // nada más: ni XP, ni comandos, ni respuesta. Los admins y el
+        // dueño nunca pasan por aquí (a un admin solo lo mutea el
+        // dueño, y aun así sus mensajes no se borran: el mute es
+        // para los demás). El rol solo se consulta cuando hay un
+        // mute activo, para no pedir groupMetadata en cada mensaje.
+        if (isGroup && !esDueno) {
+          const hastaMute = muteados.estaMuteado(jid, numeroSender);
+          if (hastaMute) {
+            let adminAhora = isAdmin;
+            if (!necesitaMeta) {
+              try {
+                const metaMute = await obtenerMetaGrupo(sock, jid);
+                const partMute = buscarParticipante(metaMute.participants, sender);
+                adminAhora = partMute?.admin === 'admin' || partMute?.admin === 'superadmin';
+              } catch { adminAhora = false; }
+            }
+            if (!adminAhora) {
+              try { await sock.sendMessage(jid, { delete: msg.key }); } catch { /* mejor esfuerzo */ }
+              continue;
+            }
+          }
+        }
+
         // 1b) ANTILINK (solo grupos): si está activado y un no-admin manda
         // un link, se borra el mensaje y se le avisa. No se procesa nada más.
         // Los admins pueden mandar links, y solo se actúa si el bot es admin
@@ -438,6 +465,34 @@ async function conectar() {
         console.error('[ERROR] procesando mensaje:', err.message);
       }
     }
+  });
+
+  // ---- Entradas y salidas del grupo ----
+  // Bienvenida/despedida, si el admin las prendió con !welcome /
+  // !bye. Best-effort: cualquier falla se traga, el bot no se
+  // puede caer por saludar. Al propio bot no se le saluda cuando
+  // lo agregan a un grupo.
+  sock.ev.on('group-participants.update', async ({ id, participants, action }) => {
+    try {
+      if (!id || !id.endsWith('@g.us')) return;
+      for (const participante of participants || []) {
+        if (sock.user?.id && mismaIdentidad(participante, sock.user.id)) continue;
+        const cfg = bienvenida.obtenerConfig(id);
+        if (action === 'add' && cfg.welcome.on) {
+          const meta = await obtenerMetaGrupo(sock, id).catch(() => null);
+          const numero = numeroTelefonoDe(participante, meta?.participants)
+            || participante.split('@')[0].split(':')[0];
+          const texto = bienvenida.textoBienvenida(numero, meta?.subject || 'el grupo', id);
+          await sock.sendMessage(id, { text: texto, mentions: [participante] });
+        } else if ((action === 'remove' || action === 'leave') && cfg.bye.on) {
+          const meta = await obtenerMetaGrupo(sock, id).catch(() => null);
+          const numero = numeroTelefonoDe(participante, meta?.participants)
+            || participante.split('@')[0].split(':')[0];
+          const texto = bienvenida.textoDespedida(numero, meta?.subject || 'el grupo', id);
+          await sock.sendMessage(id, { text: texto, mentions: [participante] });
+        }
+      }
+    } catch { /* saludar nunca debe tumbar el bot */ }
   });
 
   return sock;
