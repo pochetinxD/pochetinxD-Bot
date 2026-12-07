@@ -347,6 +347,8 @@ async function conectar() {
         const imagen = typeof respuesta === 'object' && respuesta.image ? respuesta.image : null;
         const video = typeof respuesta === 'object' && respuesta.video ? respuesta.video : null;
         const documento = typeof respuesta === 'object' && respuesta.document ? respuesta.document : null;
+        const audio = typeof respuesta === 'object' && respuesta.audio ? respuesta.audio : null;
+        const audioMimetype = typeof respuesta === 'object' && respuesta.mimetype ? respuesta.mimetype : 'audio/mp4';
         const textoFinal = extras.length ? `${textoRespuesta}\n\n${extras.join('\n')}` : textoRespuesta;
         // Si la respuesta trae imagen (el menú), se manda la foto
         // con el texto de caption. Si la foto no existe, cae a texto.
@@ -384,7 +386,7 @@ async function conectar() {
             } else {
               await sock.sendMessage(
                 jid,
-                { document: media, caption: textoFinal, fileName: nombre, mimetype: mimePorExtension(archivoVideo), ...extra },
+                { document: media, caption: textoFinal, fileName: nombre, mimetype: (typeof respuesta === 'object' && respuesta.mimetype) || mimePorExtension(archivoVideo), ...extra },
                 { quoted: msg },
               );
             }
@@ -394,6 +396,27 @@ async function conectar() {
             try { await sock.sendMessage(jid, { text: 'Bajé el video pero no pude mandarlo, we. Intenta de nuevo.' }, { quoted: msg }); } catch { /* mejor esfuerzo */ }
           } finally {
             borrarDescarga(archivoVideo);
+          }
+        }
+        // Audio (descargas con !play): m4a se manda como audio para
+        // que suene en el chat. Baileys no admite caption en audios,
+        // así que el título va como texto aparte. Se borra igual
+        // que los videos después de mandarlo.
+        if (audio) {
+          try {
+            const extra = menciones ? { mentions: menciones } : {};
+            await sock.sendMessage(
+              jid,
+              { audio: { url: audio }, mimetype: audioMimetype, ...extra },
+              { quoted: msg },
+            );
+            archivoEnviado = true;
+            try { await sock.sendMessage(jid, { text: textoFinal }, { quoted: msg }); } catch { /* mejor esfuerzo */ }
+          } catch (err) {
+            console.error('[ERROR] mandando audio descargado:', err.message);
+            try { await sock.sendMessage(jid, { text: 'Bajé el audio pero no pude mandarlo, we. Intenta de nuevo.' }, { quoted: msg }); } catch { /* mejor esfuerzo */ }
+          } finally {
+            borrarDescarga(audio);
           }
         }
         if (!archivoEnviado) {

@@ -94,6 +94,61 @@ test('descargarVideo acepta link sin esquema y manda la URL normalizada', async 
   assert.equal(ultimo, 'https://tiktok.com/@a/video/1');
 });
 
+test('mimeAudioPorExtension: m4a, mp3, webm, opus', () => {
+  assert.equal(d.mimeAudioPorExtension('/tmp/x.m4a'), 'audio/mp4');
+  assert.equal(d.mimeAudioPorExtension('/tmp/x.mp3'), 'audio/mpeg');
+  assert.equal(d.mimeAudioPorExtension('/tmp/x.webm'), 'audio/webm');
+  assert.equal(d.mimeAudioPorExtension('/tmp/x.opus'), 'audio/ogg');
+  assert.equal(d.mimeAudioPorExtension('/tmp/x.loquesea'), 'audio/mp4');
+});
+
+test('descargarAudio: formato bestaudio y límite 70 MB', async () => {
+  let argsVistos;
+  const r = await d.descargarAudio('https://www.youtube.com/watch?v=x', {
+    ejecutor: async (args) => { argsVistos = args; crear(args); return ok(); },
+  });
+  try {
+    const iFormato = argsVistos.indexOf('-f');
+    assert.equal(argsVistos[iFormato + 1], 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio');
+    const iMax = argsVistos.indexOf('--max-filesize');
+    assert.equal(argsVistos[iMax + 1], '70M');
+    const iOut = argsVistos.indexOf('-o');
+    assert.ok(argsVistos[iOut + 1].includes('audio.%(ext)s'), 'la plantilla de salida debe ser de audio');
+    assert.equal(r.mimetype, 'audio/mp4');
+  } finally { d.borrarDescarga(r.ruta); }
+});
+
+test('descargarAudio con búsqueda: ytsearch1 + formato de audio', async () => {
+  let argsVistos;
+  const r = await d.descargarAudio('doors soundtrack', {
+    ejecutor: async (args) => { argsVistos = args; crear(args); return ok(); },
+  });
+  try {
+    assert.equal(argsVistos[argsVistos.length - 1], 'ytsearch1:doors soundtrack');
+    const iFormato = argsVistos.indexOf('-f');
+    assert.ok(argsVistos[iFormato + 1].startsWith('bestaudio'));
+    assert.equal(r.consulta, 'doors soundtrack');
+  } finally { d.borrarDescarga(r.ruta); }
+});
+
+test('audio que pasa del máximo: error claro de audio con 70 MB', async () => {
+  await assert.rejects(
+    d.descargarAudio('https://www.youtube.com/watch?v=x', {
+      ejecutor: async (args) => { dirDe(args); return { codigo: 0, stdout: '', stderr: 'ERROR: File is larger than max-filesize (70.0 MiB).' }; },
+    }),
+    /El audio pesa más del máximo permitido \(70 MB\)/,
+  );
+});
+
+test('audio sin resultados: error claro y temporal borrado', async () => {
+  let dir;
+  await assert.rejects(
+    d.descargarAudio('zzzqqq sin resultados', { ejecutor: async (args) => { dir = dirDe(args); return ok(); } }),
+    /No encontré nada/,
+  );
+  assert.equal(fs.existsSync(dir), false);
+});
+
 test('descargarVideo con búsqueda: usa ytsearch1 y trae el primer resultado de YouTube', async () => {
   let ultimo;
   const r = await d.descargarVideo('doors soundtrack', {

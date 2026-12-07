@@ -16,7 +16,7 @@
 
 const config = require('../config');
 const { getStats, resetStats } = require('./antispam');
-const { detectarPlataforma, descargarVideo, normalizarUrl, hayCupoDescarga, esBusqueda } = require('./descargas');
+const { detectarPlataforma, descargarVideo, descargarAudio, normalizarUrl, hayCupoDescarga, esBusqueda } = require('./descargas');
 const economia = require('./economy');
 const gacha = require('./gacha');
 const nivel = require('./level');
@@ -80,6 +80,7 @@ function menuTexto() {
     '🤖 *Bot*',
     `${PREFIX}ping — pong, para probar que ando vivo`,
     `${PREFIX}dl <link o búsqueda> — bajar video de TikTok/YouTube/IG/FB o buscar en YouTube`,
+    `${PREFIX}play <link o búsqueda> — bajar solo el audio (máx. 70 MB)`,
     `${PREFIX}help / ${PREFIX}menu — este menú`,
     `${PREFIX}canal — link del canal de WhatsApp`,
     `${PREFIX}info — info del bot y del antispam`,
@@ -232,6 +233,38 @@ async function procesarComando(texto, ctx = {}) {
         ? `Viene en formato .${video.extension}, así que va como archivo.`
         : `Pesa más de ${limiteVideo} MB, así que va como archivo.`;
       return { document: video.ruta, text: `${titulo}\n${motivo}` };
+    }
+    case 'play': {
+      if (!config.DESCARGAS_ENABLED) return 'Las descargas están apagadas por el momento, we.';
+      // Igual que !dl (link o búsqueda en YouTube), pero solo el
+      // audio: el mejor stream tal cual, sin convertir (no hay
+      // ffmpeg), con límite AUDIO_MAX_MB (70 MB por default).
+      const entrada = args.join(' ').trim();
+      if (!entrada) return `Pásame el link o la rola que quieres, we. Ejemplos: ${PREFIX}play https://www.youtube.com/watch?v=... o ${PREFIX}play doors soundtrack`;
+      const busq = esBusqueda(entrada);
+      const url = busq ? entrada : normalizarUrl(entrada);
+      const plataforma = busq ? { id: 'youtube', nombre: 'YouTube' } : (url && detectarPlataforma(url));
+      if (!plataforma) return 'Ese link no es de TikTok, YouTube, Instagram o Facebook, we.';
+      if (!hayCupoDescarga()) return 'Ya estoy bajando otros audios o videos, we. Espérame tantito y vuelve a intentar.';
+      if (ctx.sock && ctx.jid) {
+        const aviso = busq ? `🎵 Buscando "${entrada}" en YouTube...` : `🎵 Bajando el audio de ${plataforma.nombre}...`;
+        try { await ctx.sock.sendMessage(ctx.jid, { text: aviso }, { quoted: ctx.msg }); } catch { /* mejor esfuerzo */ }
+      }
+      let audio;
+      try {
+        audio = await descargarAudio(busq ? entrada : url);
+      } catch (err) {
+        return `No se pudo bajar, we. ${err.message}`;
+      }
+      const titulo = audio.consulta
+        ? `🎵 "${audio.consulta}" de YouTube (${audio.tamanoMB.toFixed(1)} MB)`
+        : `🎵 Audio de ${plataforma.nombre} (${audio.tamanoMB.toFixed(1)} MB)`;
+      // m4a se manda como audio (suena en el chat); otro formato
+      // va como documento (index.js lo manda y borra el temporal).
+      if (audio.extension === 'm4a') {
+        return { audio: audio.ruta, mimetype: audio.mimetype, text: titulo };
+      }
+      return { document: audio.ruta, text: `${titulo}\nViene en formato .${audio.extension}, así que va como archivo.` };
     }
 
     case 'info':

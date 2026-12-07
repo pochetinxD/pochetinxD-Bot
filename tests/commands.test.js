@@ -16,7 +16,7 @@ describe('comandos (nombres y respuestas básicas)', () => {
     const menu = await procesarComando('!menu', {});
     assert.equal(menu.image, config.MENU_IMAGE, 'el menú debe traer la foto del logo');
     const texto = menu.text;
-    for (const cmd of ['!kick', '!balance', '!rollwaifu', '!profile', '!tagall', '!antispam', '!canal']) {
+    for (const cmd of ['!kick', '!balance', '!rollwaifu', '!profile', '!tagall', '!antispam', '!canal', '!play']) {
       assert.ok(texto.includes(cmd), `el menú debería incluir ${cmd}`);
     }
     assert.ok(texto.includes(config.CHANNEL_URL), 'el menú debe traer el link del canal');
@@ -26,6 +26,16 @@ describe('comandos (nombres y respuestas básicas)', () => {
     const r = await procesarComando('!canal', {});
     assert.ok(r.includes(config.CHANNEL_URL), 'debería traer el link del canal');
     assert.ok(r.includes(config.CHANNEL_NAME), 'debería traer el nombre del canal');
+  });
+
+  it('!play sin nada pide el link o la rola', async () => {
+    const r = await procesarComando('!play', {});
+    assert.ok(r.includes('Pásame el link o la rola'), 'debería pedir el link o la rola');
+  });
+
+  it('!play con link de otra página lo rechaza sin descargar', async () => {
+    const r = await procesarComando('!play https://example.com/audio.mp3', {});
+    assert.ok(r.includes('no es de TikTok, YouTube, Instagram o Facebook'), 'debería rechazar la plataforma');
   });
 
   it('!dl sin link pide el link o la búsqueda', async () => {

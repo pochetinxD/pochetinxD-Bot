@@ -101,6 +101,17 @@ function detectarPlataforma(url) {
 // ¿Es un link válido de una plataforma soportada?
 function esUrlVideo(url) { return detectarPlataforma(url) !== null; }
 
+// Mimetypes de audio para !play. Sin ffmpeg no hay conversión:
+// se baja el stream de audio tal cual viene (m4a en YouTube casi
+// siempre), así que el mimetype sale de la extensión real.
+function mimeAudioPorExtension(ruta) {
+  const ext = (path.extname(ruta || '').slice(1) || 'm4a').toLowerCase();
+  return {
+    m4a: 'audio/mp4', mp3: 'audio/mpeg', webm: 'audio/webm',
+    opus: 'audio/ogg', ogg: 'audio/ogg', wav: 'audio/wav',
+  }[ext] || 'audio/mp4';
+}
+
 function mimePorExtension(ruta) {
   const ext = path.extname(String(ruta || '')).slice(1).toLowerCase();
   return MIME_POR_EXT[ext] || 'application/octet-stream';
@@ -182,20 +193,25 @@ function archivosDescargados(dir) {
 }
 
 /**
- * Descarga un video. `url` puede ser un link de TikTok/YouTube/
- * Instagram/Facebook, o un texto libre para buscar en YouTube
- * (ej. "doors soundtrack": baja el primer resultado con
- * ytsearch1:). Devuelve { ruta, plataforma, tamanoMB, extension,
- * mimetype, consulta } (consulta solo viene en modo búsqueda).
- * La ruta es temporal: quien la recibe debe borrarla con
- * borrarDescarga() después de mandarla (index.js ya lo hace).
- * Lanza Error si el link no es soportado, si hay demasiadas
- * descargas a la vez, si yt-dlp falla o si el video pesa más
- * que DESCARGA_MAX_MB. `opciones.ejecutor` es solo para pruebas.
+ * Descarga un video (o solo el audio con `opciones.audio`, para
+ * !play: baja el mejor stream de audio tal cual, sin convertir —
+ * no hay ffmpeg — y con límite AUDIO_MAX_MB, 70 MB por default).
+ * `url` puede ser un link de TikTok/YouTube/Instagram/Facebook,
+ * o un texto libre para buscar en YouTube (ej. "doors soundtrack":
+ * baja el primer resultado con ytsearch1:). Devuelve { ruta,
+ * plataforma, tamanoMB, extension, mimetype, consulta }
+ * (consulta solo viene en modo búsqueda). La ruta es temporal:
+ * quien la recibe debe borrarla con borrarDescarga() después de
+ * mandarla (index.js ya lo hace). Lanza Error si el link no es
+ * soportado, si hay demasiadas descargas a la vez, si yt-dlp
+ * falla o si el archivo pesa más que el máximo. `opciones.ejecutor`
+ * es solo para pruebas.
  */
 async function descargarVideo(url, opciones = {}) {
   const texto = typeof url === 'string' ? url.trim() : '';
   const esBusq = esBusqueda(texto);
+  const esAudio = opciones.audio === true;
+  const que = esAudio ? 'audio' : 'video';
   let plataforma;
   let urlYtDlp;
   let consulta = null;
@@ -211,7 +227,7 @@ async function descargarVideo(url, opciones = {}) {
     urlYtDlp = urlNormal;
   }
   if (!hayCupoDescarga()) throw new Error('Ya estoy bajando otros videos, we. Espérame tantito y vuelve a intentar.');
-  const maxMB = num(opciones.maxMB, num(config.DESCARGA_MAX_MB, 100));
+  const maxMB = num(opciones.maxMB, num(esAudio ? config.AUDIO_MAX_MB : config.DESCARGA_MAX_MB, esAudio ? 70 : 100));
   const timeoutMs = num(opciones.timeoutMs, num(config.DESCARGA_TIMEOUT_MS, 180000));
   const alto = num(config.DESCARGA_MAX_ALTURA, 720);
   const ejecutar = opciones.ejecutor || correrYtDlp;
@@ -228,8 +244,12 @@ async function descargarVideo(url, opciones = {}) {
       // Corta la descarga si pasa del máximo (antes se bajaba todo y
       // recién después se revisaba el tamaño).
       '--max-filesize', `${maxMB}M`,
-      '-f', `best[ext=mp4][height<=${alto}]/best[height<=${alto}]/best`,
-      '-o', path.join(dirTmp, 'video.%(ext)s'),
+      // Audio: solo el mejor stream de audio (m4a en YouTube casi
+      // siempre); sin conversión porque no hay ffmpeg. Video: el
+      // mejor mp4 hasta la altura máxima.
+      '-f', esAudio ? 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio'
+        : `best[ext=mp4][height<=${alto}]/best[height<=${alto}]/best`,
+      '-o', path.join(dirTmp, esAudio ? 'audio.%(ext)s' : 'video.%(ext)s'),
     ];
     // Cookies opcionales para TikTok/IG/FB que piden login.
     const cookies = path.resolve(RAIZ, config.COOKIES_FILE || 'cookies.txt');
@@ -244,9 +264,9 @@ async function descargarVideo(url, opciones = {}) {
       // --max-filesize puede terminar con código 0 y sin archivo:
       // no es "link privado", es que el video pesa más del máximo.
       const salidaTexto = `${(salida && salida.stdout) || ''}\n${(salida && salida.stderr) || ''}`.toLowerCase();
-      if (salidaTexto.includes('max-filesize')) throw new Error(`El video pesa más del máximo permitido (${maxMB} MB), we.`);
+      if (salidaTexto.includes('max-filesize')) throw new Error(`El ${que} pesa más del máximo permitido (${maxMB} MB), we.`);
       if (consulta) throw new Error('No encontré nada con esa búsqueda, we. Prueba con otras palabras.');
-      throw new Error('No se pudo bajar el video, we. El link a lo mejor es privado o la plataforma lo bloqueó.');
+      throw new Error(`No se pudo bajar el ${que}, we. El link a lo mejor es privado o la plataforma lo bloqueó.`);
     }
     // Si quedó más de un archivo, nos quedamos con el más grande.
     archivos.sort((a, b) => fs.statSync(b).size - fs.statSync(a).size);
@@ -254,11 +274,11 @@ async function descargarVideo(url, opciones = {}) {
     const bytes = fs.statSync(ruta).size;
     if (bytes === 0) throw new Error('La descarga salió vacía, we. Intenta otra vez.');
     const tamanoMB = bytes / (1024 * 1024);
-    if (tamanoMB > maxMB) throw new Error(`El video pesa ${tamanoMB.toFixed(1)} MB y el máximo es ${maxMB} MB, we.`);
+    if (tamanoMB > maxMB) throw new Error(`El ${que} pesa ${tamanoMB.toFixed(1)} MB y el máximo es ${maxMB} MB, we.`);
     return {
       ruta, plataforma, tamanoMB,
-      extension: (path.extname(ruta).slice(1) || 'mp4').toLowerCase(),
-      mimetype: mimePorExtension(ruta),
+      extension: (path.extname(ruta).slice(1) || (esAudio ? 'm4a' : 'mp4')).toLowerCase(),
+      mimetype: esAudio ? mimeAudioPorExtension(ruta) : mimePorExtension(ruta),
       consulta,
     };
   } catch (err) {
@@ -268,6 +288,12 @@ async function descargarVideo(url, opciones = {}) {
   } finally {
     descargasActivas--;
   }
+}
+
+// Atajo para !play: igual que descargarVideo pero solo el audio,
+// con límite AUDIO_MAX_MB (70 MB por default).
+async function descargarAudio(url, opciones = {}) {
+  return descargarVideo(url, { ...opciones, audio: true });
 }
 
 const igualRuta = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
@@ -302,6 +328,6 @@ function limpiarDescargasViejas(maxEdadMs = 30 * 60 * 1000) {
 }
 
 module.exports = {
-  PLATAFORMAS, normalizarUrl, detectarPlataforma, esUrlVideo, esBusqueda, mimePorExtension,
-  hayCupoDescarga, binYtDlp, versionYtDlp, descargarVideo, borrarDescarga, limpiarDescargasViejas,
+  PLATAFORMAS, normalizarUrl, detectarPlataforma, esUrlVideo, esBusqueda, mimePorExtension, mimeAudioPorExtension,
+  hayCupoDescarga, binYtDlp, versionYtDlp, descargarVideo, descargarAudio, borrarDescarga, limpiarDescargasViejas,
 };
