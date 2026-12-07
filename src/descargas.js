@@ -40,6 +40,10 @@ const EXT_INCOMPLETAS = new Set(['.part', '.ytdl', '.temp', '.tmp']);
 const MIME_POR_EXT = {
   mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime',
   webm: 'video/webm', mkv: 'video/x-matroska', '3gp': 'video/3gpp',
+  // Imágenes (pins de Pinterest sin video): el mimetype sale de
+  // la extensión real del archivo bajado.
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
+  webp: 'image/webp', gif: 'image/gif',
 };
 
 const PLATAFORMAS = [
@@ -47,6 +51,10 @@ const PLATAFORMAS = [
   { id: 'tiktok', nombre: 'TikTok', dominios: ['tiktok.com'] },
   { id: 'instagram', nombre: 'Instagram', dominios: ['instagram.com'] },
   { id: 'facebook', nombre: 'Facebook', dominios: ['facebook.com', 'fb.watch'] },
+  // Pinterest tiene un TLD por país (pinterest.com, .es, .com.mx,
+  // .ca, ...): por eso va con patrón y no con lista de dominios.
+  // pin.it es su acortador de links.
+  { id: 'pinterest', nombre: 'Pinterest', dominios: ['pin.it'], patron: /^(?:[a-z0-9-]+\.)?pinterest\.[a-z]{2,}(?:\.[a-z]{2,})?$/ },
 ];
 
 const num = (v, def) => {
@@ -94,6 +102,7 @@ function detectarPlataforma(url) {
   if (!host) return null;
   for (const p of PLATAFORMAS) {
     if (p.dominios.some((d) => host === d || host.endsWith('.' + d))) return p;
+    if (p.patron && p.patron.test(host)) return p;
   }
   return null;
 }
@@ -192,15 +201,56 @@ function archivosDescargados(dir) {
     .map((e) => path.join(dir, e.name));
 }
 
+// Resuelve links cortos (pin.it) siguiendo redirecciones, para
+// que yt-dlp reciba el link directo del pin. Si falla, devuelve
+// el link tal cual. `fetchImpl` es solo para pruebas.
+async function resolverEnlaceCorto(url, fetchImpl) {
+  const host = hostDe(url);
+  if (!host || !(host === 'pin.it' || host.endsWith('.pin.it'))) return url;
+  try {
+    const res = await (fetchImpl || fetch)(url, { redirect: 'follow' });
+    if (res && typeof res.url === 'string' && res.url) return res.url;
+  } catch { /* mejor esfuerzo */ }
+  return url;
+}
+
+// Baja la imagen de un pin de Pinterest (pins sin video: yt-dlp
+// no encuentra formatos). Usa el propio yt-dlp con --get-thumbnail,
+// que devuelve la imagen original (i.pinimg.com), y la baja con
+// fetch. No necesita navegador ni login. Devuelve { ruta, tamanoMB,
+// extension, mimetype }. `opciones.fetch` es solo para pruebas.
+async function descargarImagenPin(urlPin, dirTmp, maxMB, opciones = {}) {
+  const ejecutar = opciones.ejecutor || correrYtDlp;
+  const timeoutMs = num(opciones.timeoutMs, num(config.DESCARGA_TIMEOUT_MS, 180000));
+  const salida = await ejecutar(
+    ['--ignore-config', '--no-warnings', '--get-thumbnail', '--', urlPin], timeoutMs);
+  const texto = `${(salida && salida.stdout) || ''}\n${(salida && salida.stderr) || ''}`;
+  const linea = texto.split(/\r?\n/).map((l) => l.trim()).reverse()
+    .find((l) => /^https?:\/\/\S+\.(jpg|jpeg|png|webp|gif)(\?\S*)?$/i.test(l));
+  if (!linea) throw new Error('sin miniatura');
+  const ext = (new URL(linea).pathname.split('.').pop() || 'jpg').toLowerCase();
+  const res = await (opciones.fetch || fetch)(linea);
+  if (!res || !res.ok) throw new Error('no se pudo bajar la imagen');
+  const buf = Buffer.from(await res.arrayBuffer());
+  const tamanoMB = buf.length / (1024 * 1024);
+  if (tamanoMB > maxMB) throw new Error(`La imagen pesa ${tamanoMB.toFixed(1)} MB y el máximo es ${maxMB} MB, we.`);
+  if (buf.length === 0) throw new Error('La imagen salió vacía, we.');
+  const ruta = path.join(dirTmp, `imagen.${ext}`);
+  fs.writeFileSync(ruta, buf);
+  return { ruta, tamanoMB, extension: ext, mimetype: mimePorExtension(ruta) };
+}
+
 /**
  * Descarga un video (o solo el audio con `opciones.audio`, para
  * !play: baja el mejor stream de audio tal cual, sin convertir —
  * no hay ffmpeg — y con límite AUDIO_MAX_MB, 70 MB por default).
- * `url` puede ser un link de TikTok/YouTube/Instagram/Facebook,
- * o un texto libre para buscar en YouTube (ej. "doors soundtrack":
- * baja el primer resultado con ytsearch1:). Devuelve { ruta,
- * plataforma, tamanoMB, extension, mimetype, consulta }
- * (consulta solo viene en modo búsqueda). La ruta es temporal:
+ * `url` puede ser un link de TikTok/YouTube/Instagram/Facebook/
+ * Pinterest, o un texto libre para buscar en YouTube (ej. "doors
+ * soundtrack": baja el primer resultado con ytsearch1:). Los pins
+ * de Pinterest sin video se bajan como imagen (foto del pin).
+ * Devuelve { ruta, plataforma, tamanoMB, extension, mimetype,
+ * consulta, esImagen } (consulta solo en modo búsqueda, esImagen
+ * solo en pins de imagen). La ruta es temporal:
  * quien la recibe debe borrarla con borrarDescarga() después de
  * mandarla (index.js ya lo hace). Lanza Error si el link no es
  * soportado, si hay demasiadas descargas a la vez, si yt-dlp
@@ -223,8 +273,11 @@ async function descargarVideo(url, opciones = {}) {
   } else {
     const urlNormal = normalizarUrl(url);
     plataforma = urlNormal && detectarPlataforma(urlNormal);
-    if (!plataforma) throw new Error('Ese link no es de TikTok, YouTube, Instagram o Facebook.');
+    if (!plataforma) throw new Error('Ese link no es de TikTok, YouTube, Instagram, Facebook o Pinterest.');
     urlYtDlp = urlNormal;
+    // pin.it es el acortador de Pinterest: hay que resolverlo al
+    // link directo del pin antes de pasarlo a yt-dlp.
+    if (plataforma.id === 'pinterest') urlYtDlp = await resolverEnlaceCorto(urlNormal, opciones.fetch);
   }
   if (!hayCupoDescarga()) throw new Error('Ya estoy bajando otros videos, we. Espérame tantito y vuelve a intentar.');
   const maxMB = num(opciones.maxMB, num(esAudio ? config.AUDIO_MAX_MB : config.DESCARGA_MAX_MB, esAudio ? 70 : 100));
@@ -238,6 +291,17 @@ async function descargarVideo(url, opciones = {}) {
     // Carpeta temporal única por descarga (se borra junto al archivo).
     // Va dentro del try: si falla, el finally igual baja el contador.
     dirTmp = fs.mkdtempSync(path.join(os.tmpdir(), PREFIJO_TMP));
+    // Pins de Pinterest sin video: yt-dlp falla o no deja archivos;
+    // se intenta bajar la imagen del pin. Devuelve el resultado o
+    // null si no se pudo (para caer al error normal). No aplica en
+    // modo audio (!play): una imagen no es audio.
+    const intentarImagenPin = async () => {
+      if (esAudio || plataforma.id !== 'pinterest') return null;
+      try {
+        const img = await descargarImagenPin(urlYtDlp, dirTmp, maxMB, opciones);
+        return { ruta: img.ruta, plataforma, tamanoMB: img.tamanoMB, extension: img.extension, mimetype: img.mimetype, consulta, esImagen: true };
+      } catch { return null; }
+    };
     const args = [
       '--ignore-config', '--no-playlist', '--playlist-items', '1', '--no-warnings',
       '--socket-timeout', '20', '--retries', '3', '--extractor-retries', '2',
@@ -258,9 +322,15 @@ async function descargarVideo(url, opciones = {}) {
     args.push('--', urlYtDlp);
     let salida;
     try { salida = await ejecutar(args, timeoutMs); }
-    catch (err) { throw new Error(traducirError(err, { timeoutMs, maxMB })); }
+    catch (err) {
+      const img = await intentarImagenPin();
+      if (img) return img;
+      throw new Error(traducirError(err, { timeoutMs, maxMB }));
+    }
     const archivos = archivosDescargados(dirTmp);
     if (!archivos.length) {
+      const img = await intentarImagenPin();
+      if (img) return img;
       // --max-filesize puede terminar con código 0 y sin archivo:
       // no es "link privado", es que el video pesa más del máximo.
       const salidaTexto = `${(salida && salida.stdout) || ''}\n${(salida && salida.stderr) || ''}`.toLowerCase();
@@ -329,5 +399,6 @@ function limpiarDescargasViejas(maxEdadMs = 30 * 60 * 1000) {
 
 module.exports = {
   PLATAFORMAS, normalizarUrl, detectarPlataforma, esUrlVideo, esBusqueda, mimePorExtension, mimeAudioPorExtension,
-  hayCupoDescarga, binYtDlp, versionYtDlp, descargarVideo, descargarAudio, borrarDescarga, limpiarDescargasViejas,
+  hayCupoDescarga, binYtDlp, versionYtDlp, descargarVideo, descargarAudio, descargarImagenPin, resolverEnlaceCorto,
+  borrarDescarga, limpiarDescargasViejas,
 };

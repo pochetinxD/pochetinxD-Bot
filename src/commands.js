@@ -1,9 +1,13 @@
 // ============================================
-// src/commands.js — Comandos del bot (todo local, sin APIs)
+// src/commands.js — Comandos del bot
 //
 // Todos pasan por el antispam ANTES de llegar aquí (index.js).
 // Los comandos de grupo necesitan el socket de Baileys (ctx.sock)
 // y los de admin revisan ctx.isAdmin / ctx.isBotAdmin.
+//
+// La mayoría es local, sin APIs; las excepciones son por decisión
+// de Alan: !pin busca fotos en Pinterest y !rollwaifu trae una
+// imagen de nekos.best (gratis, sin llave).
 //
 // procesarComando es async y devuelve:
 //   null              -> no era un comando
@@ -16,7 +20,10 @@
 
 const config = require('../config');
 const { getStats, resetStats } = require('./antispam');
-const { detectarPlataforma, descargarVideo, descargarAudio, normalizarUrl, hayCupoDescarga, esBusqueda } = require('./descargas');
+const { detectarPlataforma, descargarVideo, descargarAudio, normalizarUrl, hayCupoDescarga, esBusqueda, borrarDescarga } = require('./descargas');
+const pinterest = require('./pinterest');
+const waifusApi = require('./waifus_api');
+const clasificados = require('./clasificados');
 const economia = require('./economy');
 const gacha = require('./gacha');
 const nivel = require('./level');
@@ -79,7 +86,8 @@ function menuTexto() {
     '',
     '🤖 *Bot*',
     `${PREFIX}ping — pong, para probar que ando vivo`,
-    `${PREFIX}dl <link o búsqueda> — bajar video de TikTok/YouTube/IG/FB o buscar en YouTube`,
+    `${PREFIX}dl <link o búsqueda> — bajar video de TikTok/YouTube/IG/FB/Pinterest o buscar en YouTube`,
+    `${PREFIX}pin <búsqueda> — buscar en Pinterest y bajar las primeras 7 fotos (videos solo con link, con !dl)`,
     `${PREFIX}play <link o búsqueda> — bajar solo el audio (máx. 70 MB)`,
     `${PREFIX}help / ${PREFIX}menu — este menú`,
     `${PREFIX}canal — link del canal de WhatsApp`,
@@ -203,14 +211,14 @@ async function procesarComando(texto, ctx = {}) {
       const busq = esBusqueda(entrada);
       const url = busq ? entrada : normalizarUrl(entrada);
       const plataforma = busq ? { id: 'youtube', nombre: 'YouTube' } : (url && detectarPlataforma(url));
-      if (!plataforma) return 'Ese link no es de TikTok, YouTube, Instagram o Facebook, we.';
+      if (!plataforma) return 'Ese link no es de TikTok, YouTube, Instagram, Facebook o Pinterest, we.';
       // El aviso sale solo si hay cupo: si no, el usuario vería
       // "Bajando..." y luego el rechazo.
       if (!hayCupoDescarga()) return 'Ya estoy bajando otros videos, we. Espérame tantito y vuelve a intentar.';
       // Avisar que ya se está buscando/bajando: puede tardar hasta
       // ~1 min y el usuario si no ve nada piensa que el bot se murió.
       if (ctx.sock && ctx.jid) {
-        const aviso = busq ? `🔍 Buscando "${entrada}" en YouTube...` : `⏳ Bajando el video de ${plataforma.nombre}...`;
+        const aviso = busq ? `🔍 Buscando "${entrada}" en YouTube...` : (plataforma.id === 'pinterest' ? '📌 Bajando de Pinterest...' : `⏳ Bajando el video de ${plataforma.nombre}...`);
         try { await ctx.sock.sendMessage(ctx.jid, { text: aviso }, { quoted: ctx.msg }); } catch { /* mejor esfuerzo */ }
       }
       let video;
@@ -218,6 +226,11 @@ async function procesarComando(texto, ctx = {}) {
         video = await descargarVideo(busq ? entrada : url);
       } catch (err) {
         return `No se pudo bajar, we. ${err.message}`;
+      }
+      // Pins de Pinterest sin video llegan como imagen (foto del
+      // pin): index.js la manda y borra el temporal (temporal: true).
+      if (video.esImagen) {
+        return { image: video.ruta, temporal: true, text: `📌 Imagen de Pinterest (${video.tamanoMB.toFixed(1)} MB)` };
       }
       const titulo = video.consulta
         ? `📹 "${video.consulta}" de YouTube (${video.tamanoMB.toFixed(1)} MB)`
@@ -244,7 +257,7 @@ async function procesarComando(texto, ctx = {}) {
       const busq = esBusqueda(entrada);
       const url = busq ? entrada : normalizarUrl(entrada);
       const plataforma = busq ? { id: 'youtube', nombre: 'YouTube' } : (url && detectarPlataforma(url));
-      if (!plataforma) return 'Ese link no es de TikTok, YouTube, Instagram o Facebook, we.';
+      if (!plataforma) return 'Ese link no es de TikTok, YouTube, Instagram, Facebook o Pinterest, we.';
       if (!hayCupoDescarga()) return 'Ya estoy bajando otros audios o videos, we. Espérame tantito y vuelve a intentar.';
       if (ctx.sock && ctx.jid) {
         const aviso = busq ? `🎵 Buscando "${entrada}" en YouTube...` : `🎵 Bajando el audio de ${plataforma.nombre}...`;
@@ -265,6 +278,39 @@ async function procesarComando(texto, ctx = {}) {
         return { audio: audio.ruta, mimetype: audio.mimetype, text: titulo };
       }
       return { document: audio.ruta, text: `${titulo}\nViene en formato .${audio.extension}, así que va como archivo.` };
+    }
+
+    // ---- Pinterest por búsqueda ----
+    // !pin busca fotos en Pinterest y manda las primeras 7. Solo
+    // fotos: los videos solo se bajan con link (!dl <link del pin>).
+    // Las fotos se mandan directo por el sock (son varias, no
+    // caben en una sola respuesta) y se borra cada temporal
+    // después de mandarla; index.js manda el texto de resumen.
+    case 'pin': {
+      const consulta = args.join(' ').trim().slice(0, 200);
+      if (!consulta) return `Pásame qué buscar en Pinterest, we. Ej: ${PREFIX}pin gatos`;
+      let fotos;
+      try {
+        fotos = await pinterest.buscarPinterest(consulta, 7);
+      } catch (err) {
+        return err.message;
+      }
+      if (!fotos.length) return 'No encontré nada en Pinterest con eso, we.';
+      const resumen = `📌 ${fotos.length} foto(s) de "${consulta}" en Pinterest`;
+      if (!ctx.sock || !ctx.jid) {
+        for (const f of fotos) borrarDescarga(f.ruta);
+        return resumen;
+      }
+      let enviadas = 0;
+      for (let i = 0; i < fotos.length; i++) {
+        try {
+          await ctx.sock.sendMessage(ctx.jid, { image: { url: fotos[i].ruta }, caption: `📌 ${i + 1}/${fotos.length}` }, { quoted: ctx.msg });
+          enviadas++;
+        } catch { /* una foto fallida no tumba las demás */ }
+        finally { borrarDescarga(fotos[i].ruta); }
+      }
+      if (!enviadas) return 'No pude mandar las fotos, we. Prueba más tarde.';
+      return resumen;
     }
 
     case 'info':
@@ -389,9 +435,24 @@ async function procesarComando(texto, ctx = {}) {
       return economia.topTexto();
 
     // ---- Gacha ----
+    // El roll es texto del catálogo local; la imagen se busca en
+    // este orden: (1) una imagen clasificada en el sitio (con su
+    // género clasificado), (2) una al azar de nekos.best en vivo,
+    // (3) solo texto si todo falla. La imagen es ilustración al
+    // azar, NO es la foto del personaje que te tocó.
     case 'rollwaifu':
-    case 'roll':
-      return gacha.roll(numero);
+    case 'roll': {
+      const texto = gacha.roll(numero);
+      if (typeof texto !== 'string' || texto.startsWith('⏳')) return texto;
+      try {
+        const img = await clasificados.imagenClasificadaAlAzar();
+        return { image: img.ruta, temporal: true, text: `${texto}\n🖼️ Ilustración clasificada en el sitio — género: ${img.genero}${img.artista ? `, por ${img.artista}` : ''}` };
+      } catch { /* sin clasificados, cae a nekos.best */ }
+      try {
+        const img = await waifusApi.obtenerImagenWaifu();
+        return { image: img.ruta, temporal: true, text: `${texto}\n🖼️ Ilustración al azar (nekos.best)${img.artista ? ` por ${img.artista}` : ''}` };
+      } catch { return texto; }
+    }
 
     case 'claim':
     case 'reclamar':

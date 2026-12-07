@@ -36,6 +36,7 @@ const { esAntilinkActivo, tieneLink } = require('./src/group');
 const { obtenerMetaGrupo, mismaIdentidad, buscarParticipante } = require('./src/groupmeta');
 const { flushAll } = require('./src/store');
 const { borrarDescarga, mimePorExtension, versionYtDlp, limpiarDescargasViejas } = require('./src/descargas');
+const { descargarClasificados } = require('./src/clasificados');
 const { pairingHabilitado, telefonoPairing, pedirCodigo } = require('./src/pairing');
 const { programarRespaldoAuto } = require('./src/respaldo');
 
@@ -352,6 +353,9 @@ async function conectar() {
         const textoFinal = extras.length ? `${textoRespuesta}\n\n${extras.join('\n')}` : textoRespuesta;
         // Si la respuesta trae imagen (el menú), se manda la foto
         // con el texto de caption. Si la foto no existe, cae a texto.
+        // Las imágenes temporales (pins de Pinterest) se borran
+        // después de mandarlas, como los videos.
+        const imagenTemporal = typeof respuesta === 'object' && respuesta.temporal === true;
         let archivoEnviado = false;
         if (imagen) {
           try {
@@ -363,6 +367,7 @@ async function conectar() {
             );
             archivoEnviado = true;
           } catch { /* sin foto, se manda solo el texto */ }
+          finally { if (imagenTemporal) borrarDescarga(imagen); }
         }
         // Video o documento (descargas con !dl): Baileys lee el
         // archivo en streaming desde disco con { url: ruta }, sin
@@ -472,6 +477,12 @@ if (require.main === module) {
   versionYtDlp().then((v) => console.log(v
     ? `[DL] yt-dlp ${v} listo`
     : '[DL] ⚠️ yt-dlp no responde: revisa YT_DLP_BIN o pon yt-dlp(.exe) en la carpeta del bot'));
+  // Imágenes de waifu clasificadas en el sitio: se bajan al iniciar
+  // (del repo, donde se sincronizan). Si falla no pasa nada: el bot
+  // arranca igual y el roll usa nekos.best en vivo.
+  descargarClasificados()
+    .then((n) => console.log(`[Waifus] ${n} imagen(es) clasificada(s) lista(s)`))
+    .catch((err) => console.log(`[Waifus] sin clasificados por ahora (${err.message})`));
   conectar().catch((err) => {
     console.error('💥 No se pudo iniciar el bot:', err.message);
     agendarReconexion('error de inicio');

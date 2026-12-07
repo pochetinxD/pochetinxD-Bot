@@ -41,6 +41,16 @@ test('detectarPlataforma: dominios válidos, lookalikes y esquemas raros', () =>
   assert.equal(d.detectarPlataforma('javascript:alert(1)'), null);
 });
 
+test('detectarPlataforma: Pinterest por TLD de país y pin.it', () => {
+  assert.equal(d.detectarPlataforma('https://www.pinterest.com/pin/123/').id, 'pinterest');
+  assert.equal(d.detectarPlataforma('https://es.pinterest.com/pin/123/').id, 'pinterest');
+  assert.equal(d.detectarPlataforma('https://www.pinterest.com.mx/pin/123/').id, 'pinterest');
+  assert.equal(d.detectarPlataforma('https://co.pinterest.com/pin/123/').id, 'pinterest');
+  assert.equal(d.detectarPlataforma('https://pin.it/abc123').id, 'pinterest');
+  assert.equal(d.detectarPlataforma('https://evilpinterest.com/pin/123/'), null);
+  assert.equal(d.detectarPlataforma('https://pinterest.com.evil.com/pin/123/'), null);
+});
+
 test('esBusqueda: texto libre sí, links no', () => {
   assert.equal(d.esBusqueda('doors soundtrack'), true);
   assert.equal(d.esBusqueda('doors'), true);
@@ -50,6 +60,7 @@ test('esBusqueda: texto libre sí, links no', () => {
   assert.equal(d.esBusqueda('tiktok.com/@a/video/1'), false);
   assert.equal(d.esBusqueda('www.youtube.com/watch?v=x'), false);
   assert.equal(d.esBusqueda('youtube.com'), false);
+  assert.equal(d.esBusqueda('https://pin.it/abc123'), false);
   assert.equal(d.esBusqueda(''), false);
   assert.equal(d.esBusqueda(null), false);
 });
@@ -169,6 +180,70 @@ test('descargarVideo con búsqueda de una palabra también busca', async () => {
   });
   d.borrarDescarga(r.ruta);
   assert.equal(ultimo, 'ytsearch1:doors');
+});
+
+test('resolverEnlaceCorto: pin.it se resuelve, otros links no se tocan', async () => {
+  const fetchFalso = async () => ({ url: 'https://www.pinterest.com/pin/664281013778109217/' });
+  assert.equal(await d.resolverEnlaceCorto('https://pin.it/abc123', fetchFalso), 'https://www.pinterest.com/pin/664281013778109217/');
+  let llamado = false;
+  assert.equal(await d.resolverEnlaceCorto('https://www.tiktok.com/@a/video/1', async () => { llamado = true; return {}; }), 'https://www.tiktok.com/@a/video/1');
+  assert.equal(llamado, false);
+  assert.equal(await d.resolverEnlaceCorto('https://pin.it/abc123', async () => { throw new Error('red'); }), 'https://pin.it/abc123');
+});
+
+test('descargarVideo Pinterest: pin de video baja como mp4', async () => {
+  let ultimo;
+  const r = await d.descargarVideo('https://www.pinterest.com/pin/664281013778109217/', {
+    ejecutor: async (args) => { ultimo = args[args.length - 1]; crear(args); return ok(); },
+  });
+  try {
+    assert.equal(ultimo, 'https://www.pinterest.com/pin/664281013778109217/');
+    assert.equal(r.plataforma.id, 'pinterest');
+    assert.equal(r.extension, 'mp4');
+    assert.ok(!r.esImagen);
+  } finally { d.borrarDescarga(r.ruta); }
+});
+
+test('descargarVideo Pinterest imagen: pin sin video baja la foto', async () => {
+  const ejecutor = async (args) => {
+    if (args.includes('--get-thumbnail')) {
+      return ok('https://i.pinimg.com/originals/51/22/2f/51222f3f14989389747aacf6db955563.jpg\n');
+    }
+    const err = new Error('falló');
+    err.stderr = 'ERROR: No video formats found!';
+    throw err;
+  };
+  const fetchFalso = async () => ({ ok: true, arrayBuffer: async () => new Uint8Array(2048).fill(0xFF).buffer });
+  const r = await d.descargarVideo('https://www.pinterest.com/pin/123/', { ejecutor, fetch: fetchFalso });
+  try {
+    assert.equal(r.esImagen, true);
+    assert.equal(r.extension, 'jpg');
+    assert.equal(r.mimetype, 'image/jpeg');
+    assert.equal(r.plataforma.id, 'pinterest');
+    assert.ok(fs.existsSync(r.ruta), 'la imagen debe existir en el temporal');
+  } finally { d.borrarDescarga(r.ruta); }
+});
+
+test('pin de imagen sin miniatura: cae al error normal de video', async (t) => {
+  silenciar(t);
+  const ejecutor = async (args) => {
+    if (args.includes('--get-thumbnail')) return ok('');
+    const err = new Error('falló');
+    err.stderr = 'ERROR: No video formats found!';
+    throw err;
+  };
+  await assert.rejects(
+    d.descargarVideo('https://www.pinterest.com/pin/123/', { ejecutor }),
+    /no está disponible o ya lo borraron/,
+  );
+});
+
+test('TikTok sin archivos no usa el fallback de imagen de Pinterest', async (t) => {
+  silenciar(t);
+  await assert.rejects(
+    d.descargarVideo('https://www.tiktok.com/@a/video/1', { ejecutor: async () => ok() }),
+    /No se pudo bajar el video/,
+  );
 });
 
 test('búsqueda muy larga se rechaza sin ejecutar nada', async () => {

@@ -48,6 +48,10 @@ Todos con prefijo `!` y pasando por el antispam. Sin APIs externas.
 
 Rarezas: común 60%, rara 25%, épica 12%, legendaria 3%. Cada personaje solo puede tener un dueño.
 
+`!rollwaifu` además trae una imagen al azar de nekos.best (gratis, sin llave, solo SFW) como ilustración: **no** es la foto del personaje que te tocó (la API no tiene imágenes de los personajes del catálogo). Si la API falla, el roll sale solo con texto. Se apaga con `WAIFU_API_ENABLED=false`.
+
+**Clasificar waifus (sitio web):** en el sitio "Clasificar Waifus" se ven imágenes de nekos.best una por una, estilo Tinder, y se clasifican con Mujer / Hombre / Desconocido. Los datos se guardan en el sitio y se sincronizan al repo (`data/waifus-clasificados.json`); el bot los baja al iniciar (`CLASIFICADOS_URL` en el `.env`) y `!rollwaifu` prefiere una imagen clasificada (con su género) antes que pedir una en vivo a nekos.best. Si todavía no hay clasificados, usa nekos.best directo.
+
 ### 👤 Perfil y niveles
 
 | Comando | Qué hace |
@@ -85,7 +89,7 @@ Cada mensaje que pasa el antispam da 5–15 XP. Al subir de nivel el bot te avis
 | `!antispam reset` | Limpia las stats (solo dueño) |
 | `!respaldo` | Manda un respaldo de los datos a tu chat (solo dueño) |
 | `!restaurar` | Restaura los datos desde el archivo (solo dueño, mándalo con este caption) |
-| `!dl <link o búsqueda>` | Baja el video de TikTok, YouTube, Instagram o Facebook, o busca en YouTube y baja el primer resultado |
+| `!dl <link o búsqueda>` | Baja el video de TikTok, YouTube, Instagram, Facebook o Pinterest, o busca en YouTube y baja el primer resultado |
 | `!play <link o búsqueda>` | Baja solo el audio (máx. 70 MB) y lo manda para que suene en el chat |
 | `!canal` | Link del canal de WhatsApp |
 
@@ -93,7 +97,13 @@ Cada mensaje que pasa el antispam da 5–15 XP. Al subir de nivel el bot te avis
 
 `!dl https://www.tiktok.com/@alguien/video/123`
 
-También acepta texto libre: `!dl doors soundtrack` busca en YouTube y baja el primer resultado (con `ytsearch1:`). La búsqueda es solo de YouTube; para TikTok, Instagram y Facebook hay que pasar el link. El resultado se manda como video (no como mp3: el bot no tiene ffmpeg).
+También acepta texto libre: `!dl doors soundtrack` busca en YouTube y baja el primer resultado (con `ytsearch1:`). La búsqueda es solo de YouTube; para TikTok, Instagram, Facebook y Pinterest hay que pasar el link. El resultado se manda como video (no como mp3: el bot no tiene ffmpeg).
+
+**Pinterest:** los pins de video se bajan como video (igual que TikTok) y los pins de solo imagen se mandan como foto. Los links cortos `pin.it` también jalan (el bot los resuelve al pin directo). No hace falta navegador ni login: yt-dlp baja el video y la imagen original del pin.
+
+**`!pin <búsqueda>`:** busca en Pinterest y manda las primeras 7 fotos (tamaño 736x, liviano para datos). Solo fotos: los videos solo se bajan con link (`!dl <link del pin>`). Si una foto falla, se mandan las demás.
+
+| `!pin <búsqueda>` | Busca en Pinterest y manda las primeras 7 fotos |
 
 ### 🎵 Descargar solo el audio (`!play`)
 

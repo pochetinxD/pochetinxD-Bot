@@ -16,9 +16,11 @@ yt-dlp.exe
 yt-dlp
 
 # Datos reales del bot (economía, niveles, avisos, AFK, gacha).
-# NO se suben. Solo el catálogo de gacha y los ejemplos:
+# NO se suben. Solo el catálogo de gacha, los clasificados del
+# sitio (contenido público: URLs + género) y los ejemplos:
 data/*.json
 !data/waifus.json
+!data/waifus-clasificados.json
 !data/*.example.json
 # Temporales y respaldos de archivos corruptos del store
 data/*.tmp

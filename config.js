@@ -33,6 +33,15 @@ module.exports = {
   // DESCARGA_MAX_MB; el audio es más chico y no necesita tanto.
   AUDIO_MAX_MB: Number(process.env.AUDIO_MAX_MB || 70),
   DESCARGA_MAX_MB: Number(process.env.DESCARGA_MAX_MB || 100),
+  // Imágenes de waifu del gacha (!rollwaifu): API de nekos.best
+  // (gratis, sin llave, solo SFW). WAIFU_API_ENABLED=false las
+  // apaga y el roll sale solo con texto.
+  WAIFU_API_URL: process.env.WAIFU_API_URL || 'https://nekos.best/api/v2/waifu',
+  WAIFU_API_ENABLED: process.env.WAIFU_API_ENABLED !== 'false',
+  // Imágenes clasificadas en el sitio "Clasificar Waifus": el bot
+  // las baja al iniciar desde esta URL (el JSON sincronizado desde
+  // el sitio al repo). Se puede apuntar a otro lado con la variable.
+  CLASIFICADOS_URL: process.env.CLASIFICADOS_URL || 'https://raw.githubusercontent.com/pochetinxD/pochetinxD-Bot/main/data/waifus-clasificados.json',
   // Tiempo máximo por descarga (3 min). Si tarda más, se cancela.
   DESCARGA_TIMEOUT_MS: Number(process.env.DESCARGA_TIMEOUT_MS || 180000),
   // Descargas a la vez (para no saturar RAM/disco).
