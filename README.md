@@ -42,7 +42,7 @@ Todos con prefijo `!` y pasando por el antispam. Sin APIs externas.
 | Comando | Qué hace |
 |---|---|
 | `!rollwaifu` | Tira un personaje al azar (cada 10 min) |
-| `!claim` | Reclamar tu último roll |
+| `!claim` (`!c`) | Reclamar tu último roll |
 | `!harem` | Tus personajes reclamados |
 | `!charinfo <nombre>` | Info de un personaje |
 

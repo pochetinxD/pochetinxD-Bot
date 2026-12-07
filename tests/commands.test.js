@@ -157,6 +157,13 @@ describe('comandos (nombres y respuestas básicas)', () => {
     assert.ok(r.includes('Roll'), 'el texto del roll debe salir igual');
   });
 
+  it('!c es atajo de !claim', async (t) => {
+    const gacha = require('../src/gacha');
+    t.mock.method(gacha, 'claim', () => '💍 ¡Alguien ahora es tuya!');
+    const r = await procesarComando('!c', {});
+    assert.equal(r, '💍 ¡Alguien ahora es tuya!');
+  });
+
   it('un comando desconocido sugiere el menú y no rompe nada', async () => {
     const r = await procesarComando('!noexiste123', {});
     assert.match(r, /menu/);

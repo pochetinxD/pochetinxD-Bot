@@ -63,7 +63,7 @@ function menuTexto() {
     '',
     '🎲 *Gacha (local, solo texto)*',
     `${PREFIX}rollwaifu — tira un personaje al azar`,
-    `${PREFIX}claim — reclamar tu último roll`,
+    `${PREFIX}claim (!c) — reclamar tu último roll`,
     `${PREFIX}harem — tus personajes`,
     `${PREFIX}charinfo <nombre> — info de un personaje`,
     '',
@@ -456,6 +456,7 @@ async function procesarComando(texto, ctx = {}) {
 
     case 'claim':
     case 'reclamar':
+    case 'c':
       return gacha.claim(numero);
 
     case 'harem':

@@ -17,5 +17,5 @@
     "test": "node --test tests/store.test.js tests/antispam.test.js tests/group.test.js tests/commands.test.js tests/pairing.test.js tests/identidad.test.js tests/descargas.test.js tests/seguridad.test.js tests/respaldo.test.js tests/pinterest.test.js tests/waifus_api.test.js tests/clasificados.test.js"
   },
   "type": "commonjs",
-  "version": "1.1.0"
+  "version": "1.1.1"
 }
