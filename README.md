@@ -143,6 +143,8 @@ Si no puedes tener tu PC prendida todo el día, el bot puede vivir en un servido
 
 ## Cómo instalar y correr
 
+Requiere **Node 20 o mayor** (Baileys 7 lo exige; revisa con `node -v`).
+
 ```bash
 # 1. Entra a la carpeta
 cd whatsapp-bot

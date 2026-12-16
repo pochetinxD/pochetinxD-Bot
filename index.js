@@ -14,12 +14,9 @@
 
 require('dotenv').config();
 
-const {
-  default: makeWASocket,
-  useMultiFileAuthState,
-  DisconnectReason,
-  fetchLatestBaileysVersion,
-} = require('@whiskeysockets/baileys');
+// Baileys 7 es ESM-only: ya no se puede cargar con require().
+// Se importa con await import() dentro de conectar() (que ya es
+// async) y el resto del proyecto sigue en CommonJS igual.
 const pino = require('pino');
 const qrcode = require('qrcode-terminal');
 const fs = require('node:fs');
@@ -35,7 +32,7 @@ const afkMod = require('./src/afk');
 const { esAntilinkActivo, tieneLink } = require('./src/group');
 const bienvenida = require('./src/bienvenida');
 const muteados = require('./src/muteados');
-const { obtenerMetaGrupo, mismaIdentidad, buscarParticipante, numeroTelefonoDe } = require('./src/groupmeta');
+const { obtenerMetaGrupo, mismaIdentidad, buscarParticipante, numeroTelefonoDe, remitenteDe } = require('./src/groupmeta');
 const { flushAll } = require('./src/store');
 const { borrarDescarga, mimePorExtension, versionYtDlp, limpiarDescargasViejas } = require('./src/descargas');
 const { descargarClasificados } = require('./src/clasificados');
@@ -99,9 +96,17 @@ async function conectar() {
   let state;
   let version;
   let saveCreds;
+  let makeWASocket;
+  let DisconnectReason;
   try {
-    ({ state, saveCreds } = await useMultiFileAuthState(config.AUTH_DIR));
-    ({ version } = await fetchLatestBaileysVersion());
+    // Baileys 7 es ESM-only (ver nota arriba): import dinámico.
+    // DisconnectReason solo se usa en el handler de abajo, dentro
+    // de esta función, así que su alcance local alcanza.
+    const baileys = await import('@whiskeysockets/baileys');
+    makeWASocket = baileys.default;
+    DisconnectReason = baileys.DisconnectReason;
+    ({ state, saveCreds } = await baileys.useMultiFileAuthState(config.AUTH_DIR));
+    ({ version } = await baileys.fetchLatestBaileysVersion());
   } catch (err) {
     // Sin red o sin sesión legible: no crashear, reintentar con backoff.
     console.error('💥 No pude preparar la conexión:', err.message);
@@ -232,10 +237,11 @@ async function conectar() {
         const isGroup = jid.endsWith('@g.us');
         if (isGroup && config.IGNORE_GROUPS) continue;
 
-        // El que manda puede venir en @lid: Baileys trae el número de
-        // teléfono en msg.key.participantPn (grupos) / senderPn
-        // (privado). Si viene, se usa ese; si no, el ID tal cual.
-        const sender = msg.key.participantPn || msg.key.senderPn || msg.key.participant || jid;
+        // El que manda puede venir en @lid: Baileys 7 trae la otra
+        // identidad en msg.key.participantAlt (grupos) /
+        // remoteJidAlt (privado). remitenteDe prefiere el número
+        // de teléfono; si no viene, el ID tal cual.
+        const sender = remitenteDe(msg.key) || jid;
         const numeroSender = sender.split('@')[0].split(':')[0];
         // mismaIdentidad compara @lid y @s.whatsapp.net (ver groupmeta.js):
         // si el dueño manda en @lid, igual se le reconoce.
@@ -476,20 +482,28 @@ async function conectar() {
     try {
       if (!id || !id.endsWith('@g.us')) return;
       for (const participante of participants || []) {
+        // Baileys 7 manda los participantes como objetos Contact
+        // ({ id, lid?, phoneNumber? }); en la 6 eran strings JID.
+        // mismaIdentidad/numeroTelefonoDe ya aceptan el objeto,
+        // pero mentions y el split necesitan el JID en string.
+        const participanteJid = typeof participante === 'string'
+          ? participante
+          : (participante.id || participante.phoneNumber || participante.lid || '');
+        if (!participanteJid) continue;
         if (sock.user?.id && mismaIdentidad(participante, sock.user.id)) continue;
         const cfg = bienvenida.obtenerConfig(id);
         if (action === 'add' && cfg.welcome.on) {
           const meta = await obtenerMetaGrupo(sock, id).catch(() => null);
           const numero = numeroTelefonoDe(participante, meta?.participants)
-            || participante.split('@')[0].split(':')[0];
+            || participanteJid.split('@')[0].split(':')[0];
           const texto = bienvenida.textoBienvenida(numero, meta?.subject || 'el grupo', id);
-          await sock.sendMessage(id, { text: texto, mentions: [participante] });
+          await sock.sendMessage(id, { text: texto, mentions: [participanteJid] });
         } else if ((action === 'remove' || action === 'leave') && cfg.bye.on) {
           const meta = await obtenerMetaGrupo(sock, id).catch(() => null);
           const numero = numeroTelefonoDe(participante, meta?.participants)
-            || participante.split('@')[0].split(':')[0];
+            || participanteJid.split('@')[0].split(':')[0];
           const texto = bienvenida.textoDespedida(numero, meta?.subject || 'el grupo', id);
-          await sock.sendMessage(id, { text: texto, mentions: [participante] });
+          await sock.sendMessage(id, { text: texto, mentions: [participanteJid] });
         }
       }
     } catch { /* saludar nunca debe tumbar el bot */ }

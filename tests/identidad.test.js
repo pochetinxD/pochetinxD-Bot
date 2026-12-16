@@ -10,6 +10,7 @@ const {
   mismaIdentidad,
   buscarParticipante,
   numeroTelefonoDe,
+  remitenteDe,
 } = require('../src/groupmeta');
 
 const TELEFONO = '526565920359';
@@ -77,6 +78,46 @@ test('mismaIdentidad: usa participantPn / senderPn del mensaje', () => {
   assert.equal(mismaIdentidad(claveLid, TELEFONO), true);
   const clavePn = { remoteJid: JID_LID, senderPn: JID_TELEFONO };
   assert.equal(mismaIdentidad(clavePn, JID_TELEFONO), true);
+});
+
+test('mismaIdentidad: usa participantAlt / remoteJidAlt de Baileys 7', () => {
+  // Grupo con @lid: participant es el lid, participantAlt el teléfono.
+  const claveGrupo = { participant: JID_LID, participantAlt: JID_TELEFONO };
+  assert.equal(mismaIdentidad(claveGrupo, TELEFONO), true);
+  assert.equal(mismaIdentidad(claveGrupo, JID_LID), true);
+  // Privado con @lid: remoteJid es el lid, remoteJidAlt el teléfono.
+  const clavePrivado = { remoteJid: JID_LID, remoteJidAlt: JID_TELEFONO };
+  assert.equal(mismaIdentidad(clavePrivado, JID_TELEFONO), true);
+});
+
+test('remitenteDe prefiere el teléfono y cae al ID tal cual', () => {
+  // Baileys 7, grupo @lid: gana el teléfono del Alt.
+  assert.equal(
+    remitenteDe({ remoteJid: '120363@g.us', participant: JID_LID, participantAlt: JID_TELEFONO }),
+    JID_TELEFONO,
+  );
+  // Grupo @lid sin Alt: se devuelve el @lid tal cual.
+  assert.equal(
+    remitenteDe({ remoteJid: '120363@g.us', participant: JID_LID }),
+    JID_LID,
+  );
+  // Privado: remoteJid en @lid con su Alt en teléfono.
+  assert.equal(
+    remitenteDe({ remoteJid: JID_LID, remoteJidAlt: JID_TELEFONO }),
+    JID_TELEFONO,
+  );
+  // Privado normal: remoteJid ya es el teléfono (el Alt sería @lid).
+  assert.equal(
+    remitenteDe({ remoteJid: JID_TELEFONO, remoteJidAlt: JID_LID }),
+    JID_TELEFONO,
+  );
+  // Forma vieja 6.7.24: participantPn sigue valiendo.
+  assert.equal(
+    remitenteDe({ remoteJid: '120363@g.us', participant: JID_LID, participantPn: JID_TELEFONO }),
+    JID_TELEFONO,
+  );
+  assert.equal(remitenteDe(null), '');
+  assert.equal(remitenteDe({}), '');
 });
 
 test('buscarParticipante encuentra al admin aunque el grupo use @lid', () => {

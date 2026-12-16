@@ -27,7 +27,7 @@
 // ============================================
 
 const config = require('../config');
-const { mismaIdentidad } = require('./groupmeta'); // LID: comparar @lid y @s.whatsapp.net
+const { mismaIdentidad, remitenteDe } = require('./groupmeta'); // LID: comparar @lid y @s.whatsapp.net
 
 // Ventanas de tiempo
 const MIN_MS = 60 * 1000;
@@ -254,10 +254,11 @@ function revisarMensaje(msg, { isGroup = false, isAdmin = false } = {}) {
   stats.totalRevisados++;
   const t = now();
   const jid = msg.key?.remoteJid || 'desconocido';
-  // El que manda puede venir en @lid: Baileys trae el número en
-  // participantPn (grupos) / senderPn (privado). Si viene, se usa
-  // ese; si no, el ID tal cual (mismaIdentidad resuelve el resto).
-  const sender = msg.key?.participantPn || msg.key?.senderPn || msg.key?.participant || jid;
+  // El que manda puede venir en @lid: Baileys 7 trae la otra
+  // identidad en participantAlt (grupos) / remoteJidAlt (privado).
+  // remitenteDe prefiere el número de teléfono; si no viene, el
+  // ID tal cual (mismaIdentidad resuelve el resto).
+  const sender = remitenteDe(msg.key) || jid;
   const texto = extraerTexto(msg);
   const numeroSender = numeroDe(sender);
 
