@@ -21,9 +21,16 @@ const pino = require('pino');
 const qrcode = require('qrcode-terminal');
 const fs = require('node:fs');
 const path = require('node:path');
-const http = require('node:http');
 
 const config = require('./config');
+// Health check PRIMERO, antes de cargar el resto de módulos:
+// Render marca el despliegue fallido si no detecta el puerto
+// abierto pronto, y el health no debe esperar a Baileys ni a
+// los módulos pesados. HEALTH_PORT, o el PORT que inyecta
+// Render; si no hay puerto configurado, no se levanta nada.
+if (config.HEALTH_PORT) {
+  require('./src/health').crearServidorHealth(config.HEALTH_PORT);
+}
 const { revisarMensaje, extraerTexto, delayHumano, desenvolverMensaje } = require('./src/antispam');
 const { procesarComando } = require('./src/commands');
 // Módulos locales: XP, AFK y antilink (todo en data/, sin APIs).
@@ -645,20 +652,6 @@ function apagarLimpio(senal) {
   try { if (sockActual && typeof sockActual.end === 'function') sockActual.end(); } catch { /* mejor esfuerzo */ }
   console.log(`\n👋 Apagando (${senal}). Datos guardados.`);
   process.exit(0);
-}
-
-// Health check opcional (para UptimeRobot / monitoreo).
-// Si HEALTH_PORT está puesto, levanta un servidorcito que
-// responde "ok" en cualquier ruta. No se levanta nada si no
-// se configura el puerto.
-if (config.HEALTH_PORT) {
-  const servidorHealth = http.createServer((req, res) => {
-    res.writeHead(200, { 'Content-Type': 'text/plain' });
-    res.end('ok');
-  });
-  servidorHealth.listen(config.HEALTH_PORT, () => {
-    console.log(`   Health check: http://localhost:${config.HEALTH_PORT}/`);
-  });
 }
 
 // Arranque: solo cuando se corre con `node index.js`.
