@@ -24,6 +24,14 @@
 //   gente que nunca pasa por el filtro.
 // - Los logs ya no imprimen números completos ni el texto
 //   del mensaje: solo JID enmascarado, motivo y contadores.
+//
+// Ajustes por grupo (src/ajustes.js): revisarMensaje acepta
+// `ajustes` con los valores efectivos del grupo (antispam
+// on/off, msgmin, msg10min, reenviados, links, mute). Sin
+// ajustes (privado) todo sale de config.js como siempre. La
+// lógica de bypass (dueño/whitelist/blocklist) no cambia: la
+// blocklist vale aunque el grupo apague su antispam, igual
+// que vale con el interruptor general apagado (index.js).
 // ============================================
 
 const config = require('../config');
@@ -249,8 +257,14 @@ setInterval(() => {
  * Revisa un mensaje. Devuelve { allowed, reason?, action?, warnText? }
  * - allowed: si el bot puede procesarlo.
  * - action: 'ignore' | 'warn' | 'mute'
+ * - ajustes (opcional, solo grupos): valores efectivos de
+ *   src/ajustes.js. Si trae antispam:false, el grupo apagó su
+ *   antispam y pasa todo (menos blocklist, que se revisa antes).
+ *   Sus límites ya vienen finales: el default de grupo ya trae
+ *   el multiplicador estricto y un override vale tal cual, así
+ *   que aquí NO se vuelve a multiplicar.
  */
-function revisarMensaje(msg, { isGroup = false, isAdmin = false } = {}) {
+function revisarMensaje(msg, { isGroup = false, isAdmin = false, ajustes = null } = {}) {
   stats.totalRevisados++;
   const t = now();
   const jid = msg.key?.remoteJid || 'desconocido';
@@ -278,6 +292,23 @@ function revisarMensaje(msg, { isGroup = false, isAdmin = false } = {}) {
     return { allowed: true, reason: 'bypass dueño/whitelist' };
   }
 
+  // ---- 1a. Antispam apagado en este grupo (!ajuste antispam off) ----
+  // Va DESPUÉS de blocklist/dueño/whitelist a propósito: apagar
+  // el antispam del grupo no le abre la puerta a la blocklist.
+  if (ajustes && ajustes.antispam === false) {
+    return { allowed: true, reason: 'antispam apagado en el grupo' };
+  }
+
+  // Límites efectivos: los del grupo si vienen en `ajustes`,
+  // si no los globales de config.js. Un valor raro (NaN, texto)
+  // cae al global en vez de romper la revisión.
+  const limite = (valor, global) => (
+    Number.isFinite(valor) && valor >= 0 ? valor : global
+  );
+  const maxReenviadosHora = limite(ajustes?.reenviados, config.MAX_FORWARDED_PER_HOUR);
+  const maxLinksMsg = limite(ajustes?.links, config.MAX_LINKS_PER_MSG);
+  const muteSegundos = limite(ajustes?.mute, config.MUTE_SECONDS);
+
   const u = getUser(sender);
   u.lastSeen = t;
   // Si lleva mucho sin reincidir, los warns se resetean solos.
@@ -294,10 +325,19 @@ function revisarMensaje(msg, { isGroup = false, isAdmin = false } = {}) {
 
   limpiarViejos(u, t);
 
-  // Límites ajustados si es grupo (más estrictos).
-  const mult = isGroup ? config.GROUP_STRICT_MULTIPLIER : 1;
-  const maxMin = Math.max(3, Math.floor(config.MAX_MSG_PER_MIN * mult));
-  const max10 = Math.max(10, Math.floor(config.MAX_MSG_PER_10MIN * mult));
+  // Límites de ráfaga. Con ajustes de grupo ya vienen finales
+  // (default estricto u override tal cual, ver ajustes.js);
+  // sin ajustes se calcula como siempre: en grupo más estricto.
+  let maxMin;
+  let max10;
+  if (ajustes && (Number.isFinite(ajustes.msgmin) || Number.isFinite(ajustes.msg10min))) {
+    maxMin = Math.max(1, limite(ajustes.msgmin, config.MAX_MSG_PER_MIN));
+    max10 = Math.max(1, limite(ajustes.msg10min, config.MAX_MSG_PER_10MIN));
+  } else {
+    const mult = isGroup ? config.GROUP_STRICT_MULTIPLIER : 1;
+    maxMin = Math.max(3, Math.floor(config.MAX_MSG_PER_MIN * mult));
+    max10 = Math.max(10, Math.floor(config.MAX_MSG_PER_10MIN * mult));
+  }
 
   // Registrar este mensaje para los conteos.
   u.timestamps.push(t);
@@ -307,21 +347,21 @@ function revisarMensaje(msg, { isGroup = false, isAdmin = false } = {}) {
   if (ultimoMin > maxMin) {
     u.warns++;
     u.lastWarnAt = t;
-    u.mutedUntil = t + config.MUTE_SECONDS * 1000;
+    u.mutedUntil = t + muteSegundos * 1000;
     stats.muteados++;
     registrar('rate-limit-min');
-    logEvento('MUTEADO', sender, `flood ${ultimoMin} msg/min (máx ${maxMin}) -> mute ${config.MUTE_SECONDS}s`);
+    logEvento('MUTEADO', sender, `flood ${ultimoMin} msg/min (máx ${maxMin}) -> mute ${muteSegundos}s`);
     return {
       allowed: false,
       reason: 'rate-limit-min',
       action: 'mute',
-      warnText: `Nmms we, bájale tantito 😅 te muteo ${config.MUTE_SECONDS}s por mandar en ráfaga.`,
+      warnText: `Nmms we, bájale tantito 😅 te muteo ${muteSegundos}s por mandar en ráfaga.`,
     };
   }
   if (u.timestamps.length > max10) {
     u.warns++;
     u.lastWarnAt = t;
-    u.mutedUntil = t + config.MUTE_SECONDS * 1000;
+    u.mutedUntil = t + muteSegundos * 1000;
     stats.muteados++;
     registrar('rate-limit-10min');
     logEvento('MUTEADO', sender, `flood ${u.timestamps.length} msg/10min (máx ${max10})`);
@@ -329,7 +369,7 @@ function revisarMensaje(msg, { isGroup = false, isAdmin = false } = {}) {
       allowed: false,
       reason: 'rate-limit-10min',
       action: 'mute',
-      warnText: `We, ya llevas muchos mensajes en poco tiempo, te doy un respiro de ${config.MUTE_SECONDS}s.`,
+      warnText: `We, ya llevas muchos mensajes en poco tiempo, te doy un respiro de ${muteSegundos}s.`,
     };
   }
 
@@ -371,10 +411,10 @@ function revisarMensaje(msg, { isGroup = false, isAdmin = false } = {}) {
         warnText: 'No reenvíes todo en ráfaga, we. Eso es justo lo que WhatsApp marca como spam.',
       };
     }
-    if (enUltimaHora > config.MAX_FORWARDED_PER_HOUR) {
+    if (enUltimaHora > maxReenviadosHora) {
       stats.reenviadosBloqueados++;
       registrar('reenviado-hora');
-      logEvento('BLOQUEADO', sender, `demasiados reenviados: ${enUltimaHora}/hora (máx ${config.MAX_FORWARDED_PER_HOUR})`);
+      logEvento('BLOQUEADO', sender, `demasiados reenviados: ${enUltimaHora}/hora (máx ${maxReenviadosHora})`);
       return {
         allowed: false,
         reason: 'reenviado-hora',
@@ -389,14 +429,14 @@ function revisarMensaje(msg, { isGroup = false, isAdmin = false } = {}) {
   const menciones = contarMenciones(msg);
   if (links > 0) u.linkAt.push(t);
 
-  if (links > config.MAX_LINKS_PER_MSG) {
+  if (links > maxLinksMsg) {
     registrar('demasiados-links');
-    logEvento('BLOQUEADO', sender, `${links} links en un mensaje (máx ${config.MAX_LINKS_PER_MSG})`);
+    logEvento('BLOQUEADO', sender, `${links} links en un mensaje (máx ${maxLinksMsg})`);
     return {
       allowed: false,
       reason: 'demasiados-links',
       action: 'warn',
-      warnText: `We, ${links} links en un mensaje es mucho. Manda máximo ${config.MAX_LINKS_PER_MSG}.`,
+      warnText: `We, ${links} links en un mensaje es mucho. Manda máximo ${maxLinksMsg}.`,
     };
   }
   if (u.linkAt.length > config.MAX_LINKS_PER_10MIN) {

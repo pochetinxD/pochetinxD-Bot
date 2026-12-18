@@ -33,6 +33,7 @@ const gacha = require('./gacha');
 const nivel = require('./level');
 const afk = require('./afk');
 const grupo = require('./group');
+const ajustes = require('./ajustes');
 const bienvenida = require('./bienvenida');
 const muteados = require('./muteados');
 const { mismaIdentidad } = require('./groupmeta');
@@ -83,7 +84,10 @@ function menuTexto() {
     '👥 *Grupo (solo admins)*',
     `${PREFIX}kick — expulsar (responde, menciona o pon número)`,
     `${PREFIX}promote / ${PREFIX}demote — dar/quitar admin`,
-    `${PREFIX}tagall — mencionar a todos (cooldown 60s)`,
+    `${PREFIX}tagall — mencionar a todos (cooldown ajustable, default 60s)`,
+    `${PREFIX}tag +52 <texto> — mencionar solo a los de ese prefijo (lista: +52,+1)`,
+    `${PREFIX}ajustes — ver los ajustes del grupo (antispam, tag...)`,
+    `${PREFIX}ajuste <clave> <valor> — cambiar un ajuste (reset = volver al default)`,
     `${PREFIX}groupinfo — info del grupo`,
     `${PREFIX}warn — avisar (3 avisos = expulsión)`,
     `${PREFIX}warns — ver avisos`,
@@ -98,7 +102,7 @@ function menuTexto() {
     `${PREFIX}welcome on/off — saludar al que entra`,
     `${PREFIX}bye on/off — despedir al que sale`,
     `${PREFIX}setwelcome / ${PREFIX}setbye <texto> — cambiar los textos (@usuario, @grupo)`,
-    `${PREFIX}viewconf — ver bienvenida, despedida y antilink`,
+    `${PREFIX}viewconf — ver bienvenida, despedida, antilink y ajustes`,
     '',
     '🤖 *Bot*',
     `${PREFIX}ping — pong, para probar que ando vivo`,
@@ -135,9 +139,9 @@ function infoTexto() {
     '• Economía: monedas, daily, trabajo, apuestas, tienda',
     '• Gacha: 12 personajes inventados, solo texto',
     '• Niveles: XP por mensaje, AFK',
-    '• Grupo: kick, warns, tagall, antilink, abrir/cerrar, del, mute, bienvenida/despedida',
+    '• Grupo: kick, warns, tagall, tag por prefijo, ajustes por grupo, antilink, abrir/cerrar, del, mute, bienvenida/despedida',
     '',
-    'Límites antispam:',
+    'Límites antispam (globales; en cada grupo se ajustan con !ajuste):',
     `• ${config.MAX_MSG_PER_MIN} msg/min, ${config.MAX_MSG_PER_10MIN} msg/10min`,
     `• Máx ${config.MAX_FORWARDED_PER_HOUR} reenviados/hora`,
     `• Máx ${config.MAX_LINKS_PER_MSG} links por mensaje`,
@@ -431,7 +435,8 @@ async function procesarComando(texto, ctx = {}) {
         'Por motivo:',
         motivos,
         '',
-        `Límites: ${s.limites.maxMin}/min, ${s.limites.max10Min}/10min, ${s.limites.maxReenviadosHora} reenvíos/hora`,
+        `Límites globales: ${s.limites.maxMin}/min, ${s.limites.max10Min}/10min, ${s.limites.maxReenviadosHora} reenvíos/hora`,
+        'En cada grupo los admins pueden afinarlos con !ajuste (el apagado general manda sobre todo).',
         '',
         `Usa ${PREFIX}antispam reset para limpiar stats.`,
       ].join('\n');
@@ -608,6 +613,51 @@ async function procesarComando(texto, ctx = {}) {
       return grupo.mencionarATodos(ctx);
     }
 
+    // !tag +52 <texto> / !tag +52,+1 <texto>: menciona solo a
+    // los que empiezan con esos prefijos. Comparte cooldown con
+    // !tagall (ajustable por grupo con !ajuste tagcooldown).
+    case 'tag': {
+      const err = soloAdmin(ctx); if (err) return err;
+      return grupo.mencionarPorPrefijo(ctx, args);
+    }
+
+    // ---- Ajustes por grupo (!ajustes / !ajuste) ----
+    // Ver y cambiar es solo-admins, igual que !viewconf: los
+    // límites del grupo no son asunto de todo el grupo.
+    case 'ajustes': {
+      const err = soloAdmin(ctx); if (err) return err;
+      return ajustes.textoAjustes(ctx.jid);
+    }
+
+    case 'ajuste': {
+      const err = soloAdmin(ctx); if (err) return err;
+      const sub = (args[0] || '').toLowerCase();
+      if (!sub) {
+        return `Uso: ${PREFIX}ajuste <clave> <valor>, we. Claves: ${ajustes.CLAVES_VALIDAS.join(', ')}. Ve los valores con ${PREFIX}ajustes y vuelve al default con ${PREFIX}ajuste reset [clave].`;
+      }
+      if (sub === 'reset') {
+        const r = ajustes.resetAjuste(ctx.jid, args[1]);
+        if (!r.ok) return r.error;
+        if (!r.clave) {
+          return r.habia
+            ? '⚙️ Ajustes del grupo reseteados: todo volvió a los defaults globales.'
+            : 'Este grupo ya estaba en los defaults, we. No había nada que resetear.';
+        }
+        return r.habia
+          ? `⚙️ ${r.clave} volvió a su default: ${ajustes.formatearValor(r.clave, r.valor)}.`
+          : `${r.clave} ya estaba en su default (${ajustes.formatearValor(r.clave, r.valor)}), we.`;
+      }
+      if (args[1] == null) {
+        const def = ajustes.CLAVES[sub];
+        if (!def) return `Esa clave no existe, we. Válidas: ${ajustes.CLAVES_VALIDAS.join(', ')}.`;
+        const rango = def.tipo === 'bool' ? 'on/off' : `de ${def.min} a ${def.max}`;
+        return `Te faltó el valor, we. ${sub} acepta ${rango}. Ej: ${PREFIX}ajuste ${sub} ${def.tipo === 'bool' ? 'off' : def.defecto()}`;
+      }
+      const r = ajustes.ponerAjuste(ctx.jid, sub, args[1]);
+      if (!r.ok) return r.error;
+      return `⚙️ Ajuste guardado: ${r.clave} = ${ajustes.formatearValor(r.clave, r.valor)} (antes ${ajustes.formatearValor(r.clave, r.anterior)}). Ya jala en este grupo.`;
+    }
+
     case 'groupinfo':
     case 'infogrupo': {
       if (!ctx.isGroup) return 'Eso solo funciona en grupos, we.';
@@ -747,7 +797,9 @@ async function procesarComando(texto, ctx = {}) {
     case 'viewconf':
     case 'verconf': {
       const err = soloAdmin(ctx); if (err) return err;
-      return bienvenida.verConfig(ctx.jid, grupo.esAntilinkActivo(ctx.jid));
+      // Bienvenida/despedida/antilink + ajustes en compacto
+      // (el detalle con rangos y uso sale en !ajustes).
+      return `${bienvenida.verConfig(ctx.jid, grupo.esAntilinkActivo(ctx.jid))}\n\n${ajustes.textoAjustes(ctx.jid, { compacto: true })}`;
     }
 
     // ---- Mute por tiempo (solo admins) ----

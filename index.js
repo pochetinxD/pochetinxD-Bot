@@ -32,6 +32,7 @@ const afkMod = require('./src/afk');
 const { esAntilinkActivo, tieneLink } = require('./src/group');
 const bienvenida = require('./src/bienvenida');
 const muteados = require('./src/muteados');
+const ajustesMod = require('./src/ajustes');
 const { obtenerMetaGrupo, mismaIdentidad, buscarParticipante, numeroTelefonoDe, remitenteDe } = require('./src/groupmeta');
 const { flushAll } = require('./src/store');
 const { borrarDescarga, mimePorExtension, versionYtDlp, limpiarDescargasViejas } = require('./src/descargas');
@@ -289,9 +290,15 @@ async function conectar() {
         if (!esDueno && config.BLOCKLIST.some((n) => mismaIdentidad(sender, n))) continue;
 
         // 1) ANTISPAM PRIMERO — si no pasa, no se procesa.
-        // Con ANTISPAM_ENABLED=false se salta la revisión completa.
+        // Con ANTISPAM_ENABLED=false se salta la revisión completa:
+        // el interruptor general del dueño manda sobre todo, ningún
+        // grupo lo puede prender por su cuenta. Con el general
+        // prendido, cada grupo usa sus ajustes (!ajuste): límites
+        // propios y hasta apagar su antispam (la blocklist de
+        // arriba vale igual). En privado van los defaults globales.
         if (config.ANTISPAM_ENABLED) {
-          const revision = revisarMensaje(msg, { isGroup, isAdmin });
+          const ajustesGrupo = isGroup ? ajustesMod.ajustesEfectivos(jid) : null;
+          const revision = revisarMensaje(msg, { isGroup, isAdmin, ajustes: ajustesGrupo });
           if (!revision.allowed) {
             if (revision.action === 'warn' && revision.warnText) {
               // Advertir con delay humano, sin spamear advertencias.

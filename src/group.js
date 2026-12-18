@@ -4,8 +4,11 @@
 // Acciones de admin, avisos y antilink. Todo con la API de
 // Baileys y JSON local (data/warns.json, data/antilink.json).
 //
-// Ojo: !tagall menciona a todos, así que es solo para admins
-// y tiene su propio cooldown, no se toca el antispam general.
+// Ojo: !tagall y !tag mencionan en masa, así que son solo para
+// admins y comparten un cooldown por grupo (ajustable con
+// !ajuste tagcooldown, default 60s), no se toca el antispam
+// general. !tag menciona solo a los que empiezan con cierto
+// prefijo numérico (ej. +52, o lista +52,+1) con un texto.
 //
 // Estabilidad (auditoría 2026-11-26):
 // - Nadie puede expulsar por accidente al dueño, al bot, al
@@ -15,18 +18,21 @@
 //   y revisa que el objetivo siga en el grupo.
 // - infoGrupo / mencionarATodos ya no tiran excepciones sin
 //   atrapar: devuelven un mensaje amable y el bot sigue vivo.
-// - El cooldown de !tagall se poda: el Map ya no crece sin fin.
+// - El cooldown de !tag/!tagall se poda: el Map ya no crece sin fin.
 // ============================================
 
 const { load, save } = require('./store');
-const { obtenerMetaGrupo, mismaIdentidad, buscarParticipante } = require('./groupmeta');
+const { obtenerMetaGrupo, mismaIdentidad, buscarParticipante, numeroTelefonoDe } = require('./groupmeta');
+const ajustes = require('./ajustes');
 const config = require('../config');
 
 const ARCHIVO_AVISOS = 'warns.json';
 const ARCHIVO_ANTILINK = 'antilink.json';
 
-// Cooldown de !tagall por grupo (solo en memoria).
-const ultimoTagall = new Map();
+// Cooldown de !tag/!tagall por grupo (solo en memoria, compartido:
+// usar uno bloquea el otro). La duración sale de los ajustes del
+// grupo (!ajuste tagcooldown, default 60s).
+const ultimoTag = new Map();
 
 function numeroDe(jid) {
   return (jid || '').split('@')[0].split(':')[0];
@@ -236,30 +242,153 @@ async function degradar(ctx, objetivoJid) {
   }
 }
 
+// ---- !tagall / !tag (menciones en masa, cooldown compartido) ----
+
+// Segundos de cooldown del grupo según sus ajustes.
+function cooldownTagSegundos(gid) {
+  const seg = ajustes.ajustesEfectivos(gid).tagcooldown;
+  return Number.isFinite(seg) && seg >= 0 ? seg : 60;
+}
+
+// Cuánto falta para poder volver a mencionar en masa (ms, 0 = ya).
+// De paso poda el Map: entradas más viejas que el cooldown máximo
+// (3600s) y tope de 100 grupos, para que no crezca sin fin.
+function esperaTagMs(gid, ahora = Date.now()) {
+  for (const [g, at] of ultimoTag) {
+    if (ahora - at > 3600 * 1000) ultimoTag.delete(g);
+  }
+  if (ultimoTag.size > 100) {
+    const masViejo = [...ultimoTag.entries()].sort((a, b) => a[1] - b[1])[0];
+    if (masViejo) ultimoTag.delete(masViejo[0]);
+  }
+  const ultimo = ultimoTag.get(gid) || 0;
+  return Math.max(0, ultimo + cooldownTagSegundos(gid) * 1000 - ahora);
+}
+
+function marcarTag(gid, ahora = Date.now()) {
+  ultimoTag.set(gid, ahora);
+}
+
+// Para pruebas: olvidar los cooldowns sin reiniciar el proceso.
+function resetCooldownTag() {
+  ultimoTag.clear();
+}
+
 async function mencionarATodos(ctx) {
-  const ahora = Date.now();
-  // Poda del cooldown: borrar entradas viejas y topar el Map.
-  for (const [gid, at] of ultimoTagall) {
-    if (ahora - at > config.TAGALL_COOLDOWN_MS) ultimoTagall.delete(gid);
-  }
-  if (ultimoTagall.size > 100) {
-    const masViejo = [...ultimoTagall.entries()].sort((a, b) => a[1] - b[1])[0];
-    if (masViejo) ultimoTagall.delete(masViejo[0]);
-  }
-  const ultimo = ultimoTagall.get(ctx.jid) || 0;
-  const espera = ultimo + config.TAGALL_COOLDOWN_MS - ahora;
-  if (espera > 0) return `⏳ Espera ${Math.ceil(espera / 1000)}s para otro tagall, we.`;
+  const espera = esperaTagMs(ctx.jid);
+  if (espera > 0) return `⏳ Espera ${Math.ceil(espera / 1000)}s para otro tag, we.`;
   try {
     let meta = ctx.metaGrupo;
     if (!meta) meta = await obtenerMetaGrupo(ctx.sock, ctx.jid);
     // Al bot no se le menciona: se reconoce por cualquier identidad (@lid o teléfono).
     const miembros = meta.participants.filter(p => !mismaIdentidad(p, ctx.sock.user?.id));
-    ultimoTagall.set(ctx.jid, ahora);
+    marcarTag(ctx.jid);
     const texto = ['📣 *Atención a todos*', '', ...miembros.map(p => `@${numeroDe(p.id)}`)].join('\n');
     return { text: texto, mentions: miembros.map(p => p.id) };
   } catch {
     return 'No pude sacar la lista del grupo. Inténtalo de nuevo en un rato.';
   }
+}
+
+// Un prefijo válido: + opcional y de 1 a 6 dígitos. Es literal:
+// +1 = zona EE.UU./Canadá, +97 = bloque 970-977, +52155 afina más.
+const RE_PREFIJO = /^\+?\d{1,6}$/;
+const MAX_PREFIJOS_TAG = 10;
+const MAX_TEXTO_TAG = 1000;
+
+// Saca prefijos y texto de los args de !tag:
+//   !tag +52 <texto>        -> prefijos ['52']
+//   !tag +52,+1 <texto>     -> prefijos ['52', '1']
+//   !tag +52, +1 <texto>    -> igual (coma y espacio)
+// Devuelve { prefijos, texto } o { error } con el mensaje de uso.
+function extraerTag(args = []) {
+  const uso = `Uso: ${config.PREFIX}tag +52 <texto> — menciona solo a los que empiezan con ese prefijo. Lista: ${config.PREFIX}tag +52,+1 <texto>.`;
+  if (!args.length) return { error: uso };
+  const prefijos = [];
+  let i = 0;
+  // Tokens de prefijo: el primero siempre, y los siguientes solo
+  // si el anterior terminó en coma (así el texto puede empezar
+  // con un número sin que se lo coma como prefijo).
+  while (i < args.length) {
+    const token = args[i];
+    const terminaEnComa = token.endsWith(',');
+    const partes = token.split(',').filter(Boolean);
+    if (!partes.length || !partes.every(p => RE_PREFIJO.test(p))) break;
+    for (const p of partes) {
+      const limpio = p.replace('+', '');
+      if (!prefijos.includes(limpio)) prefijos.push(limpio);
+    }
+    i++;
+    if (!terminaEnComa) break;
+  }
+  if (!prefijos.length) return { error: uso };
+  if (prefijos.length > MAX_PREFIJOS_TAG) {
+    return { error: `Máximo ${MAX_PREFIJOS_TAG} prefijos por tag, we. No te pases.` };
+  }
+  const texto = args.slice(i).join(' ').trim();
+  if (!texto) return { error: `Te faltó el texto, we. ${uso}` };
+  if (texto.length > MAX_TEXTO_TAG) {
+    return { error: `Ese texto está muy largo para un tag, we (máx ${MAX_TEXTO_TAG} caracteres).` };
+  }
+  return { prefijos, texto };
+}
+
+// Filtra participantes por prefijo de teléfono. Al bot se le
+// excluye; quien solo se conoce por @lid (sin teléfono) se
+// salta y se cuenta aparte, porque no hay forma de saber su
+// región y eso no se inventa.
+function filtrarPorPrefijo(participantes, prefijos, botId) {
+  const mencionados = [];
+  let saltadosSinNumero = 0;
+  for (const p of participantes || []) {
+    if (botId && mismaIdentidad(p, botId)) continue;
+    const numero = numeroTelefonoDe(p, participantes);
+    if (!numero) {
+      saltadosSinNumero++;
+      continue;
+    }
+    if (prefijos.some(pre => numero.startsWith(pre))) {
+      mencionados.push({ id: p.id, numero });
+    }
+  }
+  return { mencionados, saltadosSinNumero };
+}
+
+async function mencionarPorPrefijo(ctx, args = []) {
+  const { prefijos, texto, error } = extraerTag(args);
+  if (error) return error;
+  const espera = esperaTagMs(ctx.jid);
+  if (espera > 0) return `⏳ Espera ${Math.ceil(espera / 1000)}s para otro tag, we.`;
+  let meta;
+  try {
+    meta = ctx.metaGrupo;
+    if (!meta) meta = await obtenerMetaGrupo(ctx.sock, ctx.jid);
+  } catch {
+    return 'No pude sacar la lista del grupo. Inténtalo de nuevo en un rato.';
+  }
+  const { mencionados, saltadosSinNumero } = filtrarPorPrefijo(
+    meta.participants, prefijos, ctx.sock.user?.id,
+  );
+  const listaPrefijos = prefijos.map(p => `+${p}`).join(', ');
+  if (!mencionados.length) {
+    // Sin mención vacía y sin gastar el cooldown: no se mencionó a nadie.
+    const notaSaltados = saltadosSinNumero
+      ? ` (${saltadosSinNumero} sin número conocido se saltaron)`
+      : '';
+    return `Nadie en el grupo empieza con ${listaPrefijos}, we${notaSaltados}. No mandé nada.`;
+  }
+  marcarTag(ctx.jid);
+  // Menciones como en mencionarATodos: @<id> en el texto y el id
+  // en mentions (la pareja que WhatsApp reconoce, también en
+  // grupos @lid). El filtro sí fue por número de teléfono.
+  const lineas = [
+    `📣 ${texto}`,
+    '',
+    ...mencionados.map(m => `@${numeroDe(m.id)}`),
+    '',
+    `— ${mencionados.length} mencionado(s) de ${listaPrefijos}${saltadosSinNumero ? ` · ${saltadosSinNumero} sin número conocido se saltaron` : ''}`,
+  ];
+  return { text: lineas.join('\n'), mentions: mencionados.map(m => m.id) };
 }
 
 async function infoGrupo(ctx) {
@@ -317,6 +446,8 @@ module.exports = {
   esAntilinkActivo, cambiarAntilink,
   advertir, verAvisos, quitarAviso,
   expulsar, promover, degradar,
-  mencionarATodos, infoGrupo, abrirGrupo, cerrarGrupo, enlaceGrupo,
+  mencionarATodos, mencionarPorPrefijo, extraerTag, filtrarPorPrefijo,
+  esperaTagMs, resetCooldownTag,
+  infoGrupo, abrirGrupo, cerrarGrupo, enlaceGrupo,
   rolEnGrupo, estaEnGrupo, protegido,
 };

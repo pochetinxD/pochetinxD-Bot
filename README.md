@@ -9,7 +9,8 @@ Bot propio de WhatsApp con [Baileys](https://github.com/WhiskeySockets/Baileys) 
 - `index.js` — conexión con Baileys, QR, auto-reconexión, XP y AFK
 - `src/antispam.js` — el sistema antispam (el corazón del bot)
 - `src/commands.js` — router de todos los comandos
-- `src/group.js` — comandos de grupo: kick, warns, tagall, antilink
+- `src/group.js` — comandos de grupo: kick, warns, tagall, tag por prefijo, antilink
+- `src/ajustes.js` — ajustes por grupo cambiables por comandos (!ajustes/!ajuste)
 - `src/bienvenida.js` — bienvenida/despedida al entrar/salir del grupo
 - `src/muteados.js` — mute por tiempo en grupo (!mute/!unmute/!mutelist)
 - `src/economy.js` — monedas, daily, trabajo, apuestas, tienda (local)
@@ -70,7 +71,10 @@ Cada mensaje que pasa el antispam da 5–15 XP. Al subir de nivel el bot te avis
 |---|---|
 | `!kick` | Expulsar (responde, menciona o pon el número) |
 | `!promote` / `!demote` | Dar/quitar admin |
-| `!tagall` | Mencionar a todos (cooldown 60s) |
+| `!tagall` | Mencionar a todos (cooldown ajustable por grupo, default 60s) |
+| `!tag +52 <texto>` | Mencionar solo a los que empiezan con ese prefijo (lista: `!tag +52,+1 <texto>`); comparte cooldown con `!tagall` |
+| `!ajustes` | Ver los ajustes efectivos del grupo (antispam, tag...) |
+| `!ajuste <clave> <valor>` | Cambiar un ajuste del grupo (`!ajuste reset [clave]` = volver al default) |
 | `!groupinfo` | Info del grupo |
 | `!warn` | Poner un aviso (3 avisos = expulsión) |
 | `!warns` | Ver avisos del grupo |
@@ -86,7 +90,29 @@ Cada mensaje que pasa el antispam da 5–15 XP. Al subir de nivel el bot te avis
 | `!bye on/off` | Despedir al que sale del grupo |
 | `!setwelcome <texto>` | Texto de bienvenida (`@usuario` = número, `@grupo` = nombre del grupo) |
 | `!setbye <texto>` | Texto de despedida (mismos marcadores) |
-| `!viewconf` | Ver bienvenida, despedida y antilink del grupo |
+| `!viewconf` | Ver bienvenida, despedida, antilink y ajustes del grupo |
+
+### 📣 Mencionar por región (`!tag`) y ajustes por grupo (`!ajustes` / `!ajuste`)
+
+`!tag +52 <texto>` menciona solo a los del grupo cuyo número empieza con ese prefijo, con tu texto. El prefijo es literal (1 a 6 dígitos): `+1` es la zona EE.UU./Canadá, `+97` agarra todo el bloque 970-977, `+52155` afina más. Acepta lista: `!tag +52,+1 <texto>`. Solo admins, y comparte cooldown con `!tagall` (usar uno bloquea el otro). Al final dice cuántos mencionó y cuántos se saltaron por no tener número conocido (participantes que WhatsApp solo expone como `@lid` no se pueden clasificar y se saltan; si nadie coincide, no manda nada ni gasta el cooldown).
+
+Cada grupo puede afinar su antispam y el cooldown de tag sin tocar el `.env`. Solo admins, igual que `!viewconf`:
+
+- `!ajustes` — valores efectivos del grupo, marcando ✏️ lo que un admin cambió y `(default)` lo global.
+- `!ajuste <clave> <valor>` — cambia uno. Ej: `!ajuste msgmin 20`, `!ajuste antispam off`.
+- `!ajuste reset [clave]` — vuelve una clave (o todo el grupo) al default.
+
+| Clave | Qué es | Rango | Default |
+|---|---|---|---|
+| `antispam` | Antispam en este grupo | on/off | on |
+| `msgmin` | Máx. mensajes por minuto por usuario | 3-120 | 5 en grupo (8 global ×0.7) |
+| `msg10min` | Máx. mensajes por 10 minutos por usuario | 10-1000 | 21 en grupo (30 global ×0.7) |
+| `reenviados` | Máx. reenviados por hora por usuario | 0-500 | 5 |
+| `links` | Máx. links por mensaje | 0-20 | 2 |
+| `mute` | Segundos de mute al pasarse del límite | 10-86400 | 60 |
+| `tagcooldown` | Segundos entre `!tag` / `!tagall` | 0-3600 | 60 |
+
+Ojo: en grupo el default de `msgmin`/`msg10min` ya es más estricto (×0.7) y eso es lo que muestra `!ajustes`; lo que pongas con `!ajuste` vale tal cual, sin multiplicador. Solo se guardan los cambios de cada grupo (`data/ajustes.json`, entra en `!respaldo`). Los chats privados siguen con los límites globales. Y el interruptor general del dueño (`ANTISPAM_ENABLED=false` en el `.env`) manda sobre todo: si está apagado, el antispam está apagado en todos los grupos aunque un grupo lo prenda con `!ajuste antispam on`; la blocklist vale siempre.
 
 ### 🤖 Bot
 
@@ -143,9 +169,9 @@ Con `!sa` (solo video) el sticker sale **con su audio original**: son los sticke
 
 Para hosts sin disco persistente (como Render gratis), donde cada reinicio borra `data/`:
 
-- `!respaldo` (solo dueño): el bot se manda solo un archivo `respaldo-pochetinxd-*.json` a su propio chat, con monedas, niveles, gacha, AFK, avisos y antilink.
+- `!respaldo` (solo dueño): el bot se manda solo un archivo `respaldo-pochetinxd-*.json` a su propio chat, con monedas, niveles, gacha, AFK, avisos, antilink, bienvenida, muteados y ajustes por grupo.
 - Automático: también se manda solo, el primer respaldo a los 10 min de conectar y luego cada 24 h (`RESPALDO_AUTO` / `RESPALDO_CADA_HORAS` en el `.env`, `RESPALDO_AUTO=false` lo apaga).
-- `!restaurar` (solo dueño): mándale el archivo de respaldo al bot con `!restaurar` de caption y los datos vuelven. El archivo se valida antes de tocar el disco (solo entran los 6 archivos de datos, nada de rutas raras).
+- `!restaurar` (solo dueño): mándale el archivo de respaldo al bot con `!restaurar` de caption y los datos vuelven. El archivo se valida antes de tocar el disco (solo entran los archivos de datos de la lista, nada de rutas raras).
 - La sesión (`auth_info/`) **nunca** se respalda: es la llave de tu WhatsApp. Si el host borra el disco, toca volver a vincular con código y luego restaurar los datos con `!restaurar`.
 - Ojo: el archivo de respaldo trae números de otras personas (monedas, niveles, avisos), así que es sensible: no lo reenvíes a nadie, es solo para tu chat.
 
@@ -226,7 +252,7 @@ GROUP_ONLY_ADMINS=false    # true = en grupos solo obedecen admins
 IGNORE_GROUPS=false        # true = ignora grupos por completo
 ```
 
-Si el bot te mutea mucho a ti o a tus amigos, sube los números o mételos en `WHITELIST`. Si te sigue marcando spam, bájalos.
+Si el bot te mutea mucho a ti o a tus amigos, sube los números o mételos en `WHITELIST`. Si te sigue marcando spam, bájalos. Y si solo es un grupo el problemático, no toques el global: los admins de ese grupo pueden afinar sus límites con `!ajuste` (ver la sección de ajustes por grupo).
 
 ## Consejos para no te baneen (aunque tengas antispam)
 
@@ -246,7 +272,8 @@ whatsapp-bot/
 ├── src/
 │   ├── antispam.js     # sistema antispam
 │   ├── commands.js     # router: !ping, economía, gacha, grupo...
-│   ├── group.js        # kick, warns, tagall, antilink
+│   ├── group.js        # kick, warns, tagall, tag por prefijo, antilink
+│   ├── ajustes.js      # ajustes por grupo (!ajustes/!ajuste)
 │   ├── economy.js      # monedas, daily, apuestas, tienda
 │   ├── gacha.js        # roll/claim/harem (personajes locales)
 │   ├── level.js        # XP y niveles

@@ -139,18 +139,27 @@ function buscarParticipante(participantes, identidad) {
 }
 
 // Número de teléfono (dígitos) de un usuario, si se conoce: su
-// jid/phoneNumber, o el jid de su participante en el grupo.
-// '' si solo se conoce su @lid.
-function numeroTelefonoDe(valor, participantes) {
-  if (valor != null && typeof valor === 'object') {
-    const tel = digitosDe(valor.jid || valor.phoneNumber || '');
-    if (tel) return tel;
+// jid/phoneNumber, su id si viene en @s.whatsapp.net (grupos en
+// modo pn: ahí el id ES el teléfono), o el de su participante
+// en el grupo. '' si solo se conoce su @lid.
+function telefonoDeCampos(valor) {
+  if (valor == null || typeof valor !== 'object') return '';
+  for (const campo of [valor.jid, valor.phoneNumber, valor.id]) {
+    if (typeof campo === 'string' && campo.endsWith('@s.whatsapp.net')) {
+      return digitosDe(campo);
+    }
   }
+  return '';
+}
+
+function numeroTelefonoDe(valor, participantes) {
+  const propio = telefonoDeCampos(valor);
+  if (propio) return propio;
   if (typeof valor === 'string' && valor.includes('@s.whatsapp.net')) {
     return digitosDe(valor);
   }
   const part = participantes ? buscarParticipante(participantes, valor) : null;
-  if (part) return digitosDe(part.jid || part.phoneNumber || '');
+  if (part) return telefonoDeCampos(part);
   return '';
 }
 
