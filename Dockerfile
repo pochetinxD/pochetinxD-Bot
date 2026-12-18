@@ -26,7 +26,7 @@ RUN apt-get update \
 # Se verifica en el build: si no corre, el build truena
 # aquí y no con el bot ya "desplegado" a medias.
 ADD https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp /usr/local/bin/yt-dlp
-RUN chmod +x /usr/local/bin/yt-dlp \
+RUN chmod 755 /usr/local/bin/yt-dlp \
   && yt-dlp --version \
   && ffmpeg -version | head -1 \
   && python3 --version
