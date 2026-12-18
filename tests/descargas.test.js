@@ -567,3 +567,20 @@ test('versionYtDlp: si yt-dlp falla, el log trae ruta, código y stderr', { skip
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('versionYtDlp: si lo mata el timeout, el log lo dice (no un falso "no existe")', { skip: process.platform === 'win32' }, async (t) => {
+  const { dir, ruta } = binarioFalso('#!/bin/sh\nsleep 5\necho 2026.01.01\n');
+  const antesBin = config.YT_DLP_BIN;
+  config.YT_DLP_BIN = ruta;
+  const errores = [];
+  t.mock.method(console, 'error', (...args) => errores.push(args.join(' ')));
+  try {
+    assert.equal(await d.versionYtDlp(200), null);
+    assert.equal(errores.length, 1);
+    assert.match(errores[0], /no terminó en/, 'el log aclara que fue timeout/señal, no que falte el binario');
+    assert.match(errores[0], /SIGKILL/);
+  } finally {
+    config.YT_DLP_BIN = antesBin;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

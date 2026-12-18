@@ -279,11 +279,23 @@ function correrYtDlp(args, timeoutMs) {
 // Se usa al arrancar para avisar en consola (index.js). El error
 // NO se traga: se loguea con código, mensaje y stderr recortado,
 // porque "no responde" sin detalle no deja diagnosticar el host.
-async function versionYtDlp(timeoutMs = 10000) {
+// Timeout largo a propósito (60 s): en hosts free con CPU
+// compartido (Render) el arranque en frío de yt-dlp —zipapp de
+// Python o binario PyInstaller que se extrae— puede pasar de
+// 10 s, y el chequeo lo mataba dando un falso "no responde"
+// (sin código ni stderr, solo "Command failed") aunque las
+// descargas reales, con 180 s, sí tuvieran tiempo de jalar.
+// Si lo mata el timeout, el log lo dice con señal y segundos.
+async function versionYtDlp(timeoutMs = 60000) {
+  const inicio = Date.now();
   try { return (await correrYtDlp(['--version'], timeoutMs)).stdout.trim() || null; }
   catch (err) {
     const stderr = String((err && err.stderr) || '').trim().split('\n').slice(-3).join(' | ').slice(0, 400);
-    console.error(`[DL] yt-dlp no respondió (${binYtDlp()}): ${err && err.code ? `[${err.code}] ` : ''}${(err && err.message) || err}${stderr ? ` | stderr: ${stderr}` : ''}`);
+    const segundos = ((Date.now() - inicio) / 1000).toFixed(1);
+    const matado = err && (err.killed || err.signal)
+      ? ` | no terminó en ${segundos} s (señal ${err.signal || 'SIGKILL'}; ¿timeout del chequeo u OOM del host?)`
+      : '';
+    console.error(`[DL] yt-dlp no respondió (${binYtDlp()}): ${err && err.code ? `[${err.code}] ` : ''}${(err && err.message) || err}${stderr ? ` | stderr: ${stderr}` : ''}${matado}`);
     return null;
   }
 }

@@ -1,0 +1,26 @@
+# Nunca meter en la imagen: sesión, secretos ni datos reales
+.env
+.env.*
+!.env.example
+auth_info/
+cookies.txt
+data/*.json
+!data/waifus.json
+!data/waifus-clasificados.json
+!data/*.example.json
+data/*.tmp
+data/*.corrupt-*
+*.bak
+*.log
+
+# Se reconstruye dentro de la imagen / no se necesita
+node_modules/
+bin/
+tmp-yt-dlp/
+.git/
+tests/
+docs/yukibot-packs.md
+yt-dlp
+yt-dlp.exe
+ffmpeg
+ffmpeg.exe
