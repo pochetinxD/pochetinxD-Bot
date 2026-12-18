@@ -15,6 +15,10 @@ cookies.txt
 yt-dlp.exe
 yt-dlp
 
+# Binario de ffmpeg en Windows (para !s/!sa): cada quien baja el suyo
+ffmpeg.exe
+ffmpeg
+
 # Datos reales del bot (economía, niveles, avisos, AFK, gacha).
 # NO se suben. Solo el catálogo de gacha, los clasificados del
 # sitio (contenido público: URLs + género) y los ejemplos:

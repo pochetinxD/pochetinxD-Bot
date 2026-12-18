@@ -57,6 +57,23 @@ module.exports = {
   // más, se manda como documento.
   VIDEO_MAX_MB_COMO_VIDEO: 16,
 
+  // ---- Stickers (!s y !sa, con ffmpeg) ----
+  // !s convierte foto/video en sticker; !sa además conserva el
+  // audio original del video (stickers con sonido de WhatsApp).
+  // ffmpeg es binario aparte, igual que yt-dlp: en Windows se
+  // deja ffmpeg.exe en la carpeta del bot y lo encuentra solo;
+  // si está en otra ruta, ponla en FFMPEG_BIN.
+  FFMPEG_BIN: process.env.FFMPEG_BIN || 'ffmpeg',
+  // Peso máximo de la foto/video de entrada para hacer sticker.
+  STICKER_MAX_MB: Number(process.env.STICKER_MAX_MB || 25),
+  // Segundos máximos del sticker animado y de su sonido (el
+  // video se recorta a esto, como el editor de la app).
+  STICKER_MAX_SEGUNDOS: Number(process.env.STICKER_MAX_SEGUNDOS || 10),
+  // Tiempo máximo por conversión (1 min). Si tarda más, se cancela.
+  STICKER_TIMEOUT_MS: Number(process.env.STICKER_TIMEOUT_MS || 60000),
+  // Conversiones a la vez (ffmpeg come CPU).
+  STICKER_MAX_SIMULTANEAS: Number(process.env.STICKER_MAX_SIMULTANEAS || 2),
+
   // ---- Health check (para UptimeRobot / monitoreo) ----
   // Si HEALTH_PORT está puesto (ej. 3000), el bot levanta un
   // servidorcito que responde "ok". Sirve para que UptimeRobot

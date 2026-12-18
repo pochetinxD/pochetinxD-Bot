@@ -16,6 +16,10 @@
 //   { image, text }    -> foto con caption (el menú)
 //   { video, text }    -> video con caption (descargas, <=16 MB)
 //   { document, text } -> archivo con caption (descargas, >16 MB)
+//   { audio, text }    -> audio + título aparte (descargas !play)
+//   { sticker, sound } -> sticker, con sonido si sound trae ruta
+//                         (!s/!sa; sin caption, index.js lo manda
+//                         y borra los temporales)
 // ============================================
 
 const config = require('../config');
@@ -33,6 +37,7 @@ const bienvenida = require('./bienvenida');
 const muteados = require('./muteados');
 const { mismaIdentidad } = require('./groupmeta');
 const respaldo = require('./respaldo');
+const stickers = require('./stickers');
 
 const PREFIX = config.PREFIX;
 
@@ -100,6 +105,8 @@ function menuTexto() {
     `${PREFIX}dl <link o búsqueda> — bajar video de TikTok/YouTube/IG/FB/Pinterest o buscar en YouTube`,
     `${PREFIX}pin <búsqueda> — buscar en Pinterest y bajar las primeras 7 fotos (videos solo con link, con !dl)`,
     `${PREFIX}play <link o búsqueda> — bajar solo el audio (máx. 70 MB)`,
+    `${PREFIX}s — foto o video a sticker (responde la media o mándala con ${PREFIX}s de caption)`,
+    `${PREFIX}sa — video a sticker con su audio original 🔊`,
     `${PREFIX}help / ${PREFIX}menu — este menú`,
     `${PREFIX}canal — link del canal de WhatsApp`,
     `${PREFIX}info — info del bot y del antispam`,
@@ -279,8 +286,8 @@ async function procesarComando(texto, ctx = {}) {
     case 'play': {
       if (!config.DESCARGAS_ENABLED) return 'Las descargas están apagadas por el momento, we.';
       // Igual que !dl (link o búsqueda en YouTube), pero solo el
-      // audio: el mejor stream tal cual, sin convertir (no hay
-      // ffmpeg), con límite AUDIO_MAX_MB (70 MB por default).
+      // audio: el mejor stream tal cual, sin convertir, con
+      // límite AUDIO_MAX_MB (70 MB por default).
       const entrada = args.join(' ').trim();
       if (!entrada) return `Pásame el link o la rola que quieres, we. Ejemplos: ${PREFIX}play https://www.youtube.com/watch?v=... o ${PREFIX}play doors soundtrack`;
       const busq = esBusqueda(entrada);
@@ -307,6 +314,59 @@ async function procesarComando(texto, ctx = {}) {
         return { audio: audio.ruta, mimetype: audio.mimetype, text: titulo };
       }
       return { document: audio.ruta, text: `${titulo}\nViene en formato .${audio.extension}, así que va como archivo.` };
+    }
+
+    // ---- Stickers (!s y !sa, con ffmpeg) ----
+    // !s: foto o video -> sticker (animado si es video).
+    // !sa: video -> sticker con su audio original (stickers con
+    // sonido de WhatsApp; Baileys lo manda con `sound`).
+    // La media puede venir citada (responder con !s) o en el
+    // propio mensaje (foto/video con !s de caption). El sticker
+    // no lleva caption: index.js lo manda y borra los temporales.
+    case 's':
+    case 'sticker':
+    case 'sa': {
+      const conSonido = cmd === 'sa';
+      const uso = conSonido
+        ? `Responde un video con ${PREFIX}sa, o manda el video con ${PREFIX}sa de caption, we. El sticker sale con el audio original del video.`
+        : `Responde una foto o video con ${PREFIX}s, o manda la foto/video con ${PREFIX}s de caption, we.`;
+      const media = stickers.mediaDeMensaje(ctx.msg, ctx.jid);
+      if (!media) return uso;
+      const errMedia = stickers.validarMedia(media, { conSonido });
+      if (errMedia) return errMedia;
+      if (!ctx.sock) return 'Sin conexión a WhatsApp, no puedo hacer eso ahorita.';
+      // El aviso sale solo si hay cupo, igual que en !dl.
+      if (!stickers.hayCupoSticker()) return 'Ya estoy haciendo otros stickers, we. Espérame tantito y vuelve a intentar.';
+      if (ctx.jid) {
+        try {
+          await ctx.sock.sendMessage(ctx.jid, { text: conSonido ? '🔊 Haciendo tu sticker con sonido...' : '🎨 Haciendo tu sticker...' }, { quoted: ctx.msg });
+        } catch { /* mejor esfuerzo */ }
+      }
+      let buffer;
+      try {
+        buffer = await ctx.sock.downloadMediaMessage(media.mensaje);
+      } catch (err) {
+        console.error('[STICKER] no pude bajar la media:', err.message);
+        return 'No pude bajar esa foto o video, we. Mándala de nuevo y reintenta.';
+      }
+      let sticker;
+      try {
+        sticker = await stickers.convertirSticker({
+          buffer,
+          tipo: media.tipo,
+          mimetype: media.datos?.mimetype,
+          conSonido,
+        });
+      } catch (err) {
+        return err.message;
+      }
+      return {
+        sticker: sticker.ruta,
+        sound: sticker.rutaSonido,
+        isAnimated: sticker.animado,
+        temporal: true,
+        text: '',
+      };
     }
 
     // ---- Pinterest por búsqueda ----

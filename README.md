@@ -102,13 +102,15 @@ Cada mensaje que pasa el antispam da 5–15 XP. Al subir de nivel el bot te avis
 | `!restaurar` | Restaura los datos desde el archivo (solo dueño, mándalo con este caption) |
 | `!dl <link o búsqueda>` | Baja el video de TikTok, YouTube, Instagram, Facebook o Pinterest, o busca en YouTube y baja el primer resultado |
 | `!play <link o búsqueda>` | Baja solo el audio (máx. 70 MB) y lo manda para que suene en el chat |
+| `!s` | Foto o video a sticker (responde la media o mándala con `!s` de caption) |
+| `!sa` | Video a sticker con su audio original 🔊 (stickers con sonido) |
 | `!canal` | Link del canal de WhatsApp |
 
 ### 📹 Descargar videos (`!dl`)
 
 `!dl https://www.tiktok.com/@alguien/video/123`
 
-También acepta texto libre: `!dl doors soundtrack` busca en YouTube y baja el primer resultado (con `ytsearch1:`). La búsqueda es solo de YouTube; para TikTok, Instagram, Facebook y Pinterest hay que pasar el link. El resultado se manda como video (no como mp3: el bot no tiene ffmpeg).
+También acepta texto libre: `!dl doors soundtrack` busca en YouTube y baja el primer resultado (con `ytsearch1:`). La búsqueda es solo de YouTube; para TikTok, Instagram, Facebook y Pinterest hay que pasar el link. El resultado se manda como video (no como mp3: `!dl` no convierte formatos).
 
 **Pinterest:** los pins de video se bajan como video (igual que TikTok) y los pins de solo imagen se mandan como foto. Los links cortos `pin.it` también jalan (el bot los resuelve al pin directo). No hace falta navegador ni login: yt-dlp baja el video y la imagen original del pin.
 
@@ -120,12 +122,22 @@ También acepta texto libre: `!dl doors soundtrack` busca en YouTube y baja el p
 
 `!play doors soundtrack` o `!play <link de YouTube/TikTok/IG/FB>`
 
-Igual que `!dl`, pero baja solo el audio (el mejor stream tal cual, sin convertir porque no hay ffmpeg) y lo manda para que suene en el chat. Límite: **70 MB** por audio (`AUDIO_MAX_MB` en el `.env`). Si el audio no viene en m4a (casi siempre sí en YouTube), se manda como archivo.
+Igual que `!dl`, pero baja solo el audio (el mejor stream tal cual, sin convertir) y lo manda para que suene en el chat. Límite: **70 MB** por audio (`AUDIO_MAX_MB` en el `.env`). Si el audio no viene en m4a (casi siempre sí en YouTube), se manda como archivo.
 
 - Requiere **yt-dlp** instalado en el servidor (el `scripts/instalar-oracle.sh` ya lo instala; en Windows baja el `yt-dlp.exe` de [github.com/yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp) y déjalo en la carpeta del bot: el bot lo encuentra solo sin tocar el PATH ni el `.env`). Al arrancar, la consola dice `[DL] yt-dlp <versión> listo` si lo encontró.
 - Máximo 720p y 100 MB por video (`DESCARGA_MAX_MB` y `DESCARGA_MAX_ALTURA` en el `.env`). Con datos móviles se recomienda `DESCARGA_MAX_MB=50` y `DESCARGA_MAX_ALTURA=480`. Si pesa más de 16 MB o no es mp4, se manda como documento en vez de video directo, con su mimetype real.
 - El archivo se borra después de mandarlo, para no llenar el disco.
 - Máximo 2 descargas a la vez. Ojo: TikTok, Instagram y Facebook a veces bloquean desde IPs de centro de datos o piden login; para eso se puede poner un archivo de cookies (formato Netscape) en `COOKIES_FILE`. YouTube normalmente jala sin cookies. Si YouTube bloquea desde un servidor, el bot ahora dice por qué (anti-bot, 403, límite) en vez de colgarse. Las cookies son de una sesión real: usa una cuenta desechable, que la plataforma puede marcarla.
+
+### 🎨 Stickers (`!s` y `!sa`)
+
+Responde una foto o video con `!s`, o manda la foto/video con `!s` de caption, y el bot lo devuelve como sticker (WebP 512x512 con fondo transparente; si es video, animado y sin sonido).
+
+Con `!sa` (solo video) el sticker sale **con su audio original**: son los stickers con sonido que WhatsApp estrenó en diciembre de 2026. Al tocar el sticker se oye el audio. Ojo honesto: la función se está activando de forma gradual, así que habrá gente que reciba el sticker sin poder oír el sonido todavía, y en WhatsApp Web/Windows no se reproduce. En el celular con la función activa, suena.
+
+- Requiere **ffmpeg** (binario aparte, igual que yt-dlp; cero dependencias de npm). En Windows baja `ffmpeg.exe` de los builds "essentials" de [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) y déjalo en la carpeta del bot: lo encuentra solo sin tocar el PATH ni el `.env`. En Linux/Oracle instálalo con el gestor de paquetes (`sudo apt install ffmpeg`; el `scripts/instalar-oracle.sh` ya lo instala). Al arrancar, la consola dice `[STICKER] ffmpeg ... listo` si lo encontró. Si falta, `!s`/`!sa` responden claro que falta, no truenan.
+- Límites: entrada de máximo 25 MB (`STICKER_MAX_MB`), video y sonido se recortan a 10 segundos (`STICKER_MAX_SEGUNDOS`, como el editor de la app) y el sticker sale de menos de 1 MB (si se pasa, se reintenta con menor calidad solo). Máximo 2 conversiones a la vez (`STICKER_MAX_SIMULTANEAS`).
+- Si el video no tiene pista de audio, `!sa` lo dice y sugiere `!s`. Los temporales se borran después de mandar el sticker.
 
 ### 💾 Respaldo (`!respaldo` / `!restaurar`)
 
@@ -239,6 +251,7 @@ whatsapp-bot/
 │   ├── gacha.js        # roll/claim/harem (personajes locales)
 │   ├── level.js        # XP y niveles
 │   ├── afk.js          # estado AFK
+│   ├── stickers.js     # !s/!sa: foto/video a sticker (ffmpeg)
 │   └── store.js        # guardado local en JSON
 ├── data/
 │   ├── waifus.json         # catálogo de gacha (12 inventados, sí se sube)
@@ -254,7 +267,6 @@ whatsapp-bot/
 
 - **Sin APIs externas**: nada de descargas (YouTube, TikTok, Instagram...), nada de imágenes de anime por API, nada de NSFW. Todo es local: si algo necesitaba una API, se dejó fuera.
 - **Sin comandos de dueño peligrosos**: no hay `exec`, `eval`, `restart` ni `update` por chat. Eso es una puerta abierta a que te hackeen el bot.
-- **Sin stickers**: convertir imágenes a sticker necesita ffmpeg y es otro rollo; no está en esta versión.
 - **Sin respuestas automáticas a todo**: el bot solo contesta comandos con `!`, por diseño, para no parecer robot.
 
 ## Estabilidad (auditoría 2026-11-26)

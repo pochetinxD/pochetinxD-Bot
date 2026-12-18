@@ -41,7 +41,7 @@ cd ~/pochetinxd-bot
 bash scripts/instalar-oracle.sh
 ```
 
-El script instala Node.js 20, git, yt-dlp (para `!dl`) y pm2, y deja el `.env` creado desde el ejemplo.
+El script instala Node.js 20, git, yt-dlp (para `!dl`), ffmpeg (para los stickers `!s`/`!sa`) y pm2, y deja el `.env` creado desde el ejemplo.
 
 ## 5. Configurar y vincular (primera vez)
 

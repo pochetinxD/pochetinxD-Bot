@@ -110,8 +110,8 @@ function detectarPlataforma(url) {
 // ¿Es un link válido de una plataforma soportada?
 function esUrlVideo(url) { return detectarPlataforma(url) !== null; }
 
-// Mimetypes de audio para !play. Sin ffmpeg no hay conversión:
-// se baja el stream de audio tal cual viene (m4a en YouTube casi
+// Mimetypes de audio para !play. !play no convierte el audio
+// (ffmpeg solo se usa para stickers): se baja el stream tal cual viene (m4a en YouTube casi
 // siempre), así que el mimetype sale de la extensión real.
 function mimeAudioPorExtension(ruta) {
   const ext = (path.extname(ruta || '').slice(1) || 'm4a').toLowerCase();
@@ -242,8 +242,8 @@ async function descargarImagenPin(urlPin, dirTmp, maxMB, opciones = {}) {
 
 /**
  * Descarga un video (o solo el audio con `opciones.audio`, para
- * !play: baja el mejor stream de audio tal cual, sin convertir —
- * no hay ffmpeg — y con límite AUDIO_MAX_MB, 70 MB por default).
+ * !play: baja el mejor stream de audio tal cual, sin convertir,
+ * y con límite AUDIO_MAX_MB, 70 MB por default).
  * `url` puede ser un link de TikTok/YouTube/Instagram/Facebook/
  * Pinterest, o un texto libre para buscar en YouTube (ej. "doors
  * soundtrack": baja el primer resultado con ytsearch1:). Los pins
@@ -309,7 +309,7 @@ async function descargarVideo(url, opciones = {}) {
       // recién después se revisaba el tamaño).
       '--max-filesize', `${maxMB}M`,
       // Audio: solo el mejor stream de audio (m4a en YouTube casi
-      // siempre); sin conversión porque no hay ffmpeg. Video: el
+      // siempre); sin conversión. Video: el
       // mejor mp4 hasta la altura máxima.
       '-f', esAudio ? 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio'
         : `best[ext=mp4][height<=${alto}]/best[height<=${alto}]/best`,

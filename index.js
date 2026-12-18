@@ -35,6 +35,7 @@ const muteados = require('./src/muteados');
 const { obtenerMetaGrupo, mismaIdentidad, buscarParticipante, numeroTelefonoDe, remitenteDe } = require('./src/groupmeta');
 const { flushAll } = require('./src/store');
 const { borrarDescarga, mimePorExtension, versionYtDlp, limpiarDescargasViejas } = require('./src/descargas');
+const { versionFfmpeg } = require('./src/stickers');
 const { descargarClasificados } = require('./src/clasificados');
 const { pairingHabilitado, telefonoPairing, pedirCodigo } = require('./src/pairing');
 const { programarRespaldoAuto } = require('./src/respaldo');
@@ -383,7 +384,13 @@ async function conectar() {
         const documento = typeof respuesta === 'object' && respuesta.document ? respuesta.document : null;
         const audio = typeof respuesta === 'object' && respuesta.audio ? respuesta.audio : null;
         const audioMimetype = typeof respuesta === 'object' && respuesta.mimetype ? respuesta.mimetype : 'audio/mp4';
-        const textoFinal = extras.length ? `${textoRespuesta}\n\n${extras.join('\n')}` : textoRespuesta;
+        const sticker = typeof respuesta === 'object' && respuesta.sticker ? respuesta.sticker : null;
+        const sonidoSticker = typeof respuesta === 'object' && respuesta.sound ? respuesta.sound : null;
+        // El sticker no lleva caption (textoRespuesta viene vacío):
+        // los avisos extra (nivel/AFK) van como texto aparte.
+        const textoFinal = extras.length
+          ? (textoRespuesta ? `${textoRespuesta}\n\n${extras.join('\n')}` : extras.join('\n'))
+          : textoRespuesta;
         // Si la respuesta trae imagen (el menú), se manda la foto
         // con el texto de caption. Si la foto no existe, cae a texto.
         // Las imágenes temporales (pins de Pinterest) se borran
@@ -455,6 +462,35 @@ async function conectar() {
             try { await sock.sendMessage(jid, { text: 'Bajé el audio pero no pude mandarlo, we. Intenta de nuevo.' }, { quoted: msg }); } catch { /* mejor esfuerzo */ }
           } finally {
             borrarDescarga(audio);
+          }
+        }
+        // Sticker (!s/!sa): WebP temporal y, si trae sonido, el
+        // Ogg Opus va en `sound` (stickers con audio de WhatsApp;
+        // Baileys 7.2.3 lo manda nativo). Sin caption: los avisos
+        // extra van como texto aparte, igual que el título de !play.
+        // borrarDescarga borra la carpeta temporal completa, con
+        // el sticker y el sonido adentro.
+        if (sticker) {
+          try {
+            await sock.sendMessage(
+              jid,
+              {
+                sticker: { url: sticker },
+                ...(sonidoSticker ? { sound: { url: sonidoSticker } } : {}),
+                ...(typeof respuesta === 'object' && respuesta.isAnimated ? { isAnimated: true } : {}),
+              },
+              { quoted: msg },
+            );
+            archivoEnviado = true;
+            if (textoFinal) {
+              try { await sock.sendMessage(jid, { text: textoFinal }, { quoted: msg }); } catch { /* mejor esfuerzo */ }
+            }
+          } catch (err) {
+            console.error('[ERROR] mandando sticker:', err.message);
+            try { await sock.sendMessage(jid, { text: 'Hice el sticker pero no pude mandarlo, we. Intenta de nuevo.' }, { quoted: msg }); } catch { /* mejor esfuerzo */ }
+            archivoEnviado = true; // ya se avisó; no mandar el texto vacío
+          } finally {
+            borrarDescarga(sticker);
           }
         }
         if (!archivoEnviado) {
@@ -546,6 +582,9 @@ if (require.main === module) {
   versionYtDlp().then((v) => console.log(v
     ? `[DL] yt-dlp ${v} listo`
     : '[DL] ⚠️ yt-dlp no responde: revisa YT_DLP_BIN o pon yt-dlp(.exe) en la carpeta del bot'));
+  versionFfmpeg().then((v) => console.log(v
+    ? `[STICKER] ${v.split(' Copyright')[0]} listo`
+    : '[STICKER] ⚠️ ffmpeg no responde: revisa FFMPEG_BIN o pon ffmpeg(.exe) en la carpeta del bot (sin él, !s/!sa no jalan)'));
   // Imágenes de waifu clasificadas en el sitio: se bajan al iniciar
   // (del repo, donde se sincronizan). Si falla no pasa nada: el bot
   // arranca igual y el roll usa nekos.best en vivo.

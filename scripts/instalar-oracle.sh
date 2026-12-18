@@ -8,7 +8,8 @@
 #   cd ~/pochetinxd-bot
 #   bash scripts/instalar-oracle.sh
 #
-# Instala: Node.js 20, git, yt-dlp (para !dl), pm2.
+# Instala: Node.js 20, git, yt-dlp (para !dl), ffmpeg
+# (para !s/!sa), pm2.
 # Después sigue docs/ORACLE.md para el .env, la primera
 # vinculación y UptimeRobot.
 #
@@ -36,6 +37,12 @@ if ! command -v yt-dlp >/dev/null 2>&1; then
   sudo chmod +x /usr/local/bin/yt-dlp
 fi
 yt-dlp --version
+
+echo "== Instalando ffmpeg (para los stickers !s/!sa)... =="
+if ! command -v ffmpeg >/dev/null 2>&1; then
+  sudo apt-get install -y ffmpeg
+fi
+ffmpeg -version | head -1
 
 echo "== Instalando pm2 (para que el bot se quede prendido)... =="
 if ! command -v pm2 >/dev/null 2>&1; then
