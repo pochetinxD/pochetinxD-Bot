@@ -19,7 +19,7 @@ describe('comandos (nombres y respuestas básicas)', () => {
     const menu = await procesarComando('!menu', {});
     assert.equal(menu.image, config.MENU_IMAGE, 'el menú debe traer la foto del logo');
     const texto = menu.text;
-    for (const cmd of ['!kick', '!balance', '!rollwaifu', '!profile', '!tagall', '!antispam', '!canal', '!play']) {
+    for (const cmd of ['!kick', '!balance', '!rollwaifu', '!profile', '!tagall', '!antispam', '!canal', '!mp4', '!dl', '!play']) {
       assert.ok(texto.includes(cmd), `el menú debería incluir ${cmd}`);
     }
     assert.ok(texto.includes(config.CHANNEL_URL), 'el menú debe traer el link del canal');
@@ -51,6 +51,50 @@ describe('comandos (nombres y respuestas básicas)', () => {
   it('!dl con link de otra página lo rechaza sin descargar', async () => {
     const r = await procesarComando('!dl https://example.com/video.mp4', {});
     assert.ok(r.includes('no es de TikTok, YouTube, Instagram, Facebook o Pinterest'), 'debería rechazar la plataforma');
+  });
+
+  it('!mp4 sin link pide el link o la búsqueda con ejemplos de !mp4', async () => {
+    const r = await procesarComando('!mp4', {});
+    assert.ok(r.includes('Pásame el link o lo que quieres buscar'), 'debería pedir el link o la búsqueda');
+    assert.ok(r.includes('!mp4 https://'), 'el ejemplo debería usar !mp4');
+  });
+
+  it('!mp4 con link de otra página lo rechaza sin descargar', async () => {
+    const r = await procesarComando('!mp4 https://example.com/video.mp4', {});
+    assert.ok(r.includes('no es de TikTok, YouTube, Instagram, Facebook o Pinterest'), 'debería rechazar la plataforma');
+  });
+
+  it('!mp4 baja video igual que !dl (descargarVideo, no audio)', async (t) => {
+    const descargas = require('../src/descargas');
+    let entradaVideo = null;
+    let llamoAudio = false;
+    t.mock.method(descargas, 'descargarVideo', async (entrada) => {
+      entradaVideo = entrada;
+      return { ruta: '/tmp/video.mp4', tamanoMB: 3.2, extension: 'mp4', mimetype: 'video/mp4', consulta: entrada };
+    });
+    t.mock.method(descargas, 'descargarAudio', async () => { llamoAudio = true; throw new Error('no debería bajar audio'); });
+    const r = await procesarComando('!mp4 doors soundtrack', {});
+    assert.equal(entradaVideo, 'doors soundtrack');
+    assert.equal(llamoAudio, false, '!mp4 no debe llamar descargarAudio');
+    assert.equal(r.video, '/tmp/video.mp4');
+    assert.ok(r.text.includes('Video') || r.text.includes('YouTube'));
+  });
+
+  it('!play baja solo audio y nunca devuelve video', async (t) => {
+    const descargas = require('../src/descargas');
+    let entradaAudio = null;
+    let llamoVideo = false;
+    t.mock.method(descargas, 'descargarAudio', async (entrada) => {
+      entradaAudio = entrada;
+      return { ruta: '/tmp/audio.m4a', tamanoMB: 2.1, extension: 'm4a', mimetype: 'audio/mp4', consulta: entrada };
+    });
+    t.mock.method(descargas, 'descargarVideo', async () => { llamoVideo = true; throw new Error('no debería bajar video'); });
+    const r = await procesarComando('!play doors soundtrack', {});
+    assert.equal(entradaAudio, 'doors soundtrack');
+    assert.equal(llamoVideo, false, '!play no debe llamar descargarVideo');
+    assert.equal(r.audio, '/tmp/audio.m4a');
+    assert.equal(r.video, undefined, '!play no debe devolver video');
+    assert.equal(r.document, undefined, 'm4a de !play va como audio, no documento');
   });
 
   it('!info no muestra el número completo del dueño', async () => {

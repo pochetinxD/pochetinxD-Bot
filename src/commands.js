@@ -24,7 +24,8 @@
 
 const config = require('../config');
 const { getStats, resetStats } = require('./antispam');
-const { detectarPlataforma, descargarVideo, descargarAudio, normalizarUrl, hayCupoDescarga, esBusqueda, borrarDescarga } = require('./descargas');
+const descargas = require('./descargas');
+const { detectarPlataforma, normalizarUrl, hayCupoDescarga, esBusqueda, borrarDescarga } = descargas;
 const pinterest = require('./pinterest');
 const waifusApi = require('./waifus_api');
 const clasificados = require('./clasificados');
@@ -106,9 +107,10 @@ function menuTexto() {
     '',
     '🤖 *Bot*',
     `${PREFIX}ping — pong, para probar que ando vivo`,
-    `${PREFIX}dl <link o búsqueda> — bajar video de TikTok/YouTube/IG/FB/Pinterest o buscar en YouTube`,
+    `${PREFIX}mp4 <link o búsqueda> — bajar video de TikTok/YouTube/IG/FB/Pinterest o buscar en YouTube`,
+    `${PREFIX}dl / ${PREFIX}descargar <link o búsqueda> — lo mismo que ${PREFIX}mp4 (video)`,
     `${PREFIX}pin <búsqueda> — buscar en Pinterest y bajar las primeras 7 fotos (videos solo con link, con !dl)`,
-    `${PREFIX}play <link o búsqueda> — bajar solo el audio (máx. 70 MB)`,
+    `${PREFIX}play <link o búsqueda> — bajar solo el audio, sin video (máx. 70 MB)`,
     `${PREFIX}s — foto o video a sticker (responde la media o mándala con ${PREFIX}s de caption)`,
     `${PREFIX}sa — video a sticker con su audio original 🔊`,
     `${PREFIX}help / ${PREFIX}menu — este menú`,
@@ -241,13 +243,14 @@ async function procesarComando(texto, ctx = {}) {
     case 'canal':
       return `📢 *Canal: ${config.CHANNEL_NAME}*\n${config.CHANNEL_URL}`;
 
+    case 'mp4':
     case 'dl':
     case 'descargar': {
       if (!config.DESCARGAS_ENABLED) return 'Las descargas están apagadas por el momento, we.';
       // Acepta link o texto libre: con texto busca en YouTube y
       // baja el primer resultado (ytsearch1:).
       const entrada = args.join(' ').trim();
-      if (!entrada) return `Pásame el link o lo que quieres buscar, we. Ejemplos: ${PREFIX}dl https://www.tiktok.com/@alguien/video/123 o ${PREFIX}dl doors soundtrack`;
+      if (!entrada) return `Pásame el link o lo que quieres buscar, we. Ejemplos: ${PREFIX}${cmd} https://www.tiktok.com/@alguien/video/123 o ${PREFIX}${cmd} doors soundtrack`;
       const busq = esBusqueda(entrada);
       const url = busq ? entrada : normalizarUrl(entrada);
       const plataforma = busq ? { id: 'youtube', nombre: 'YouTube' } : (url && detectarPlataforma(url));
@@ -263,7 +266,7 @@ async function procesarComando(texto, ctx = {}) {
       }
       let video;
       try {
-        video = await descargarVideo(busq ? entrada : url);
+        video = await descargas.descargarVideo(busq ? entrada : url);
       } catch (err) {
         return `No se pudo bajar, we. ${err.message}`;
       }
@@ -289,8 +292,8 @@ async function procesarComando(texto, ctx = {}) {
     }
     case 'play': {
       if (!config.DESCARGAS_ENABLED) return 'Las descargas están apagadas por el momento, we.';
-      // Igual que !dl (link o búsqueda en YouTube), pero solo el
-      // audio: el mejor stream tal cual, sin convertir, con
+      // Igual que !mp4/!dl (link o búsqueda en YouTube), pero solo el
+      // audio, nunca video: el mejor stream tal cual, sin convertir, con
       // límite AUDIO_MAX_MB (70 MB por default).
       const entrada = args.join(' ').trim();
       if (!entrada) return `Pásame el link o la rola que quieres, we. Ejemplos: ${PREFIX}play https://www.youtube.com/watch?v=... o ${PREFIX}play doors soundtrack`;
@@ -305,7 +308,7 @@ async function procesarComando(texto, ctx = {}) {
       }
       let audio;
       try {
-        audio = await descargarAudio(busq ? entrada : url);
+        audio = await descargas.descargarAudio(busq ? entrada : url);
       } catch (err) {
         return `No se pudo bajar, we. ${err.message}`;
       }
