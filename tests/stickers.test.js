@@ -32,9 +32,26 @@ function limpiar(ruta) {
 
 test('binFfmpeg: ruta relativa se resuelve contra la raíz del bot', () => {
   const antes = config.FFMPEG_BIN;
-  config.FFMPEG_BIN = 'herramientas/ffmpeg.exe';
-  try { assert.equal(s.binFfmpeg(), path.resolve(RAIZ, 'herramientas/ffmpeg.exe')); }
+  config.FFMPEG_BIN = 'herramientas/ffmpeg-xyz.exe';
+  try { assert.equal(s.binFfmpeg(), path.resolve(RAIZ, 'herramientas/ffmpeg-xyz.exe')); }
   finally { config.FFMPEG_BIN = antes; }
+});
+
+test('binFfmpeg: sin variable, encuentra el binario en bin/ (build de Render)', () => {
+  const antes = config.FFMPEG_BIN;
+  const dirBin = path.join(RAIZ, 'bin');
+  const falso = path.join(dirBin, 'ffmpeg-prueba-xyz');
+  fs.mkdirSync(dirBin, { recursive: true });
+  fs.writeFileSync(falso, 'falso');
+  try {
+    config.FFMPEG_BIN = 'ffmpeg-prueba-xyz';
+    assert.equal(s.binFfmpeg(), falso);
+    config.FFMPEG_BIN = './otra-carpeta/ffmpeg-prueba-xyz';
+    assert.equal(s.binFfmpeg(), falso);
+  } finally {
+    config.FFMPEG_BIN = antes;
+    fs.rmSync(falso, { force: true });
+  }
 });
 
 test('binFfmpeg: nombre suelto sin archivo en la raíz cae al PATH', () => {

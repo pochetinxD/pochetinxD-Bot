@@ -50,13 +50,28 @@ const num = (v, def) => {
 
 // Igual que binYtDlp() en descargas.js: config > env > 'ffmpeg'.
 // Una ruta con carpetas se resuelve contra la raíz del bot; un
-// nombre suelto se busca primero en la raíz (ffmpeg/ffmpeg.exe)
-// y si no, en el PATH.
+// nombre suelto se busca en la raíz (ffmpeg/ffmpeg.exe), luego
+// en bin/ (ahí lo baja el build de Render) y si no, en el PATH.
+// Así jala aunque en el host falte la variable FFMPEG_BIN. Si la
+// ruta configurada no existe pero el binario sí está en bin/ o
+// en la raíz, se usa ese.
 function binFfmpeg() {
   const bin = String(config.FFMPEG_BIN || process.env.FFMPEG_BIN || 'ffmpeg')
     .trim().replace(/^["']|["']$/g, '');
-  if (/[\\/]/.test(bin)) return path.isAbsolute(bin) ? bin : path.resolve(RAIZ, bin);
-  for (const candidato of [path.join(RAIZ, bin), path.join(RAIZ, bin + '.exe')]) {
+  const nombre = path.basename(bin);
+  const candidatos = [
+    path.join(RAIZ, nombre), path.join(RAIZ, nombre + '.exe'),
+    path.join(RAIZ, 'bin', nombre), path.join(RAIZ, 'bin', nombre + '.exe'),
+  ];
+  if (/[\\/]/.test(bin)) {
+    const configurado = path.isAbsolute(bin) ? bin : path.resolve(RAIZ, bin);
+    try { if (fs.statSync(configurado).isFile()) return configurado; } catch { /* sigue */ }
+    for (const candidato of candidatos) {
+      try { if (fs.statSync(candidato).isFile()) return candidato; } catch { /* sigue */ }
+    }
+    return configurado;
+  }
+  for (const candidato of candidatos) {
     try { if (fs.statSync(candidato).isFile()) return candidato; } catch { /* sigue */ }
   }
   return bin;

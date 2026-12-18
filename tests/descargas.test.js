@@ -73,9 +73,27 @@ test('mimePorExtension usa la extensión real', () => {
 
 test('binYtDlp: ruta relativa se resuelve contra la raíz del bot', () => {
   const antes = config.YT_DLP_BIN;
-  config.YT_DLP_BIN = 'herramientas/yt-dlp.exe';
-  try { assert.equal(d.binYtDlp(), path.resolve(RAIZ, 'herramientas/yt-dlp.exe')); }
+  config.YT_DLP_BIN = 'herramientas/yt-dlp-xyz.exe';
+  try { assert.equal(d.binYtDlp(), path.resolve(RAIZ, 'herramientas/yt-dlp-xyz.exe')); }
   finally { config.YT_DLP_BIN = antes; }
+});
+
+test('binYtDlp: sin variable, encuentra el binario en bin/ (build de Render)', () => {
+  const antes = config.YT_DLP_BIN;
+  const dirBin = path.join(RAIZ, 'bin');
+  const falso = path.join(dirBin, 'yt-dlp-prueba-xyz');
+  fs.mkdirSync(dirBin, { recursive: true });
+  fs.writeFileSync(falso, 'falso');
+  try {
+    config.YT_DLP_BIN = 'yt-dlp-prueba-xyz';
+    assert.equal(d.binYtDlp(), falso);
+    // Ruta configurada que no existe: cae al de bin/ igual.
+    config.YT_DLP_BIN = './otra-carpeta/yt-dlp-prueba-xyz';
+    assert.equal(d.binYtDlp(), falso);
+  } finally {
+    config.YT_DLP_BIN = antes;
+    fs.rmSync(falso, { force: true });
+  }
 });
 
 test('descargarVideo ok: args seguros y resultado completo', async () => {
@@ -487,4 +505,65 @@ test('bajarImagenSegura: host no permitido y redirección a otro host se rechaza
     () => d.bajarImagenSegura(fetchRedirige, 'https://i.pinimg.com/a.jpg', { maxBytes: 1024 }),
     /host no permitido/,
   );
+});
+
+// yt-dlp_linux (PyInstaller) se extrae a TMPDIR al correr; en el
+// runtime de Render /tmp puede ser noexec y muere. El bot le pasa
+// un TMPDIR dentro del proyecto salvo que ya haya uno puesto.
+function binarioFalso(contenido) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ytdlp-falso-'));
+  const ruta = path.join(dir, 'yt-dlp');
+  fs.writeFileSync(ruta, contenido, { mode: 0o755 });
+  return { dir, ruta };
+}
+
+test('correrYtDlp: sin TMPDIR en el entorno, le pasa uno dentro del proyecto', { skip: process.platform === 'win32' }, async () => {
+  const { dir, ruta } = binarioFalso('#!/bin/sh\necho "TMPDIR=$TMPDIR"\n');
+  const antesBin = config.YT_DLP_BIN;
+  const antesTmp = process.env.TMPDIR;
+  config.YT_DLP_BIN = ruta;
+  delete process.env.TMPDIR;
+  try {
+    const { stdout } = await d.correrYtDlp(['--version'], 5000);
+    assert.equal(stdout.trim(), `TMPDIR=${path.join(RAIZ, 'tmp-yt-dlp')}`);
+    assert.ok(fs.statSync(path.join(RAIZ, 'tmp-yt-dlp')).isDirectory(), 'la carpeta temporal se crea sola');
+  } finally {
+    config.YT_DLP_BIN = antesBin;
+    if (antesTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = antesTmp;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('correrYtDlp: respeta un TMPDIR ya puesto por el usuario', { skip: process.platform === 'win32' }, async () => {
+  const { dir, ruta } = binarioFalso('#!/bin/sh\necho "TMPDIR=$TMPDIR"\n');
+  const antesBin = config.YT_DLP_BIN;
+  const antesTmp = process.env.TMPDIR;
+  config.YT_DLP_BIN = ruta;
+  process.env.TMPDIR = '/tmp/temporal-del-usuario';
+  try {
+    const { stdout } = await d.correrYtDlp(['--version'], 5000);
+    assert.equal(stdout.trim(), 'TMPDIR=/tmp/temporal-del-usuario');
+  } finally {
+    config.YT_DLP_BIN = antesBin;
+    if (antesTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = antesTmp;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('versionYtDlp: si yt-dlp falla, el log trae ruta, código y stderr', { skip: process.platform === 'win32' }, async (t) => {
+  const { dir, ruta } = binarioFalso('#!/bin/sh\necho "no puedo extraerme en /tmp" >&2\nexit 3\n');
+  const antesBin = config.YT_DLP_BIN;
+  config.YT_DLP_BIN = ruta;
+  const errores = [];
+  t.mock.method(console, 'error', (...args) => errores.push(args.join(' ')));
+  try {
+    assert.equal(await d.versionYtDlp(5000), null);
+    assert.equal(errores.length, 1);
+    assert.match(errores[0], /yt-dlp no respondió/);
+    assert.ok(errores[0].includes(ruta), 'el log dice la ruta buscada');
+    assert.match(errores[0], /no puedo extraerme en \/tmp/, 'el log trae el stderr real');
+  } finally {
+    config.YT_DLP_BIN = antesBin;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

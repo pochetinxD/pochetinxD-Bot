@@ -35,8 +35,8 @@ const muteados = require('./src/muteados');
 const ajustesMod = require('./src/ajustes');
 const { obtenerMetaGrupo, mismaIdentidad, buscarParticipante, numeroTelefonoDe, remitenteDe } = require('./src/groupmeta');
 const { flushAll } = require('./src/store');
-const { borrarDescarga, mimePorExtension, versionYtDlp, limpiarDescargasViejas } = require('./src/descargas');
-const { versionFfmpeg } = require('./src/stickers');
+const { borrarDescarga, mimePorExtension, binYtDlp, versionYtDlp, limpiarDescargasViejas } = require('./src/descargas');
+const { binFfmpeg, versionFfmpeg } = require('./src/stickers');
 const { descargarClasificados } = require('./src/clasificados');
 const { pairingHabilitado, telefonoPairing, pedirCodigo } = require('./src/pairing');
 const { programarRespaldoAuto } = require('./src/respaldo');
@@ -588,10 +588,10 @@ if (require.main === module) {
   limpiarDescargasViejas(0); // al inicio no hay descargas activas
   versionYtDlp().then((v) => console.log(v
     ? `[DL] yt-dlp ${v} listo`
-    : '[DL] ⚠️ yt-dlp no responde: revisa YT_DLP_BIN o pon yt-dlp(.exe) en la carpeta del bot'));
+    : `[DL] ⚠️ yt-dlp no responde (busqué en: ${binYtDlp()}): revisa YT_DLP_BIN, el build que lo baja a bin/ o pon yt-dlp(.exe) en la carpeta del bot`));
   versionFfmpeg().then((v) => console.log(v
     ? `[STICKER] ${v.split(' Copyright')[0]} listo`
-    : '[STICKER] ⚠️ ffmpeg no responde: revisa FFMPEG_BIN o pon ffmpeg(.exe) en la carpeta del bot (sin él, !s/!sa no jalan)'));
+    : `[STICKER] ⚠️ ffmpeg no responde (busqué en: ${binFfmpeg()}): revisa FFMPEG_BIN, el build que lo baja a bin/ o pon ffmpeg(.exe) en la carpeta del bot (sin él, !s/!sa no jalan)`));
   // Imágenes de waifu clasificadas en el sitio: se bajan al iniciar
   // (del repo, donde se sincronizan). Si falla no pasa nada: el bot
   // arranca igual y el roll usa nekos.best en vivo.

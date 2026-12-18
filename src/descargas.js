@@ -217,16 +217,46 @@ function maxSimultaneas() { return num(config.DESCARGA_MAX_SIMULTANEAS, 2); }
 function hayCupoDescarga() { return descargasActivas < maxSimultaneas(); }
 
 // Orden: config > env > 'yt-dlp'. Una ruta con carpetas se resuelve contra la
-// raíz del bot (no contra el cwd). Un nombre suelto se busca primero en la
-// raíz del bot (yt-dlp / yt-dlp.exe) y si no, en el PATH.
+// raíz del bot (no contra el cwd). Un nombre suelto se busca en la raíz del
+// bot (yt-dlp / yt-dlp.exe), luego en bin/ (ahí lo baja el build de Render,
+// scripts/instalar-render.sh) y si no, en el PATH. Así jala aunque en el
+// host falte la variable YT_DLP_BIN. Si la ruta configurada no existe pero
+// el binario sí está en bin/ o en la raíz, se usa ese.
 function binYtDlp() {
   const bin = String(config.YT_DLP_BIN || process.env.YT_DLP_BIN || 'yt-dlp')
     .trim().replace(/^["']|["']$/g, '');
-  if (/[\\/]/.test(bin)) return path.isAbsolute(bin) ? bin : path.resolve(RAIZ, bin);
-  for (const candidato of [path.join(RAIZ, bin), path.join(RAIZ, bin + '.exe')]) {
+  const nombre = path.basename(bin);
+  const candidatos = [
+    path.join(RAIZ, nombre), path.join(RAIZ, nombre + '.exe'),
+    path.join(RAIZ, 'bin', nombre), path.join(RAIZ, 'bin', nombre + '.exe'),
+  ];
+  if (/[\\/]/.test(bin)) {
+    const configurado = path.isAbsolute(bin) ? bin : path.resolve(RAIZ, bin);
+    try { if (fs.statSync(configurado).isFile()) return configurado; } catch { /* sigue */ }
+    for (const candidato of candidatos) {
+      try { if (fs.statSync(candidato).isFile()) return candidato; } catch { /* sigue */ }
+    }
+    return configurado;
+  }
+  for (const candidato of candidatos) {
     try { if (fs.statSync(candidato).isFile()) return candidato; } catch { /* sigue */ }
   }
   return bin;
+}
+
+// yt-dlp_linux es un binario PyInstaller "onefile": al correr se
+// extrae a un temporal (TMPDIR o /tmp) y ejecuta desde ahí. En
+// algunos hosts (runtime de Render) ese temporal puede ser noexec
+// o no escribible aunque en el build sí jaló, y yt-dlp muere al
+// arrancar. ffmpeg estático no se extrae y por eso sí responde.
+// Arreglo: darle a yt-dlp un TMPDIR dentro del proyecto, que es
+// escribible y ejecutable como el resto del bot. Si el usuario ya
+// puso TMPDIR en el entorno, se respeta tal cual.
+const DIR_TMP_YTDLP = path.join(RAIZ, 'tmp-yt-dlp');
+function envYtDlp() {
+  if (process.env.TMPDIR) return process.env;
+  try { fs.mkdirSync(DIR_TMP_YTDLP, { recursive: true }); } catch { /* mejor esfuerzo */ }
+  return { ...process.env, TMPDIR: DIR_TMP_YTDLP };
 }
 
 // Corre yt-dlp y devuelve { stdout, stderr }. Rechaza si tarda más
@@ -236,7 +266,7 @@ function correrYtDlp(args, timeoutMs) {
   return new Promise((resolve, reject) => {
     execFile(
       binYtDlp(), args,
-      { timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 10 * 1024 * 1024, windowsHide: true },
+      { timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 10 * 1024 * 1024, windowsHide: true, env: envYtDlp() },
       (err, stdout, stderr) => {
         if (err) { err.stdout = stdout; err.stderr = stderr; reject(err); return; }
         resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
@@ -246,10 +276,16 @@ function correrYtDlp(args, timeoutMs) {
 }
 
 // Versión de yt-dlp si responde, null si no está o no ejecuta.
-// Se usa al arrancar para avisar en consola (index.js).
+// Se usa al arrancar para avisar en consola (index.js). El error
+// NO se traga: se loguea con código, mensaje y stderr recortado,
+// porque "no responde" sin detalle no deja diagnosticar el host.
 async function versionYtDlp(timeoutMs = 10000) {
   try { return (await correrYtDlp(['--version'], timeoutMs)).stdout.trim() || null; }
-  catch { return null; }
+  catch (err) {
+    const stderr = String((err && err.stderr) || '').trim().split('\n').slice(-3).join(' | ').slice(0, 400);
+    console.error(`[DL] yt-dlp no respondió (${binYtDlp()}): ${err && err.code ? `[${err.code}] ` : ''}${(err && err.message) || err}${stderr ? ` | stderr: ${stderr}` : ''}`);
+    return null;
+  }
 }
 
 // Mensajes claros para el chat. El detalle crudo SOLO va a la consola:
@@ -258,7 +294,7 @@ async function versionYtDlp(timeoutMs = 10000) {
 function traducirError(err, { timeoutMs, maxMB }) {
   const codigo = err && err.code;
   if (codigo === 'ENOENT' || codigo === 'EACCES') {
-    console.error(`[DL] No pude ejecutar yt-dlp (${binYtDlp()}): ${err.message}`);
+    console.error(`[DL] No pude ejecutar yt-dlp (${binYtDlp()}): [${codigo}] ${err.message}`);
     return 'El descargador (yt-dlp) no está instalado o no se puede ejecutar en este equipo. Avísale al dueño del bot.';
   }
   if (err && (err.killed || err.signal)) {
@@ -491,7 +527,7 @@ function limpiarDescargasViejas(maxEdadMs = 30 * 60 * 1000) {
 
 module.exports = {
   PLATAFORMAS, normalizarUrl, detectarPlataforma, esUrlVideo, esBusqueda, mimePorExtension, mimeAudioPorExtension,
-  hayCupoDescarga, binYtDlp, versionYtDlp, descargarVideo, descargarAudio, descargarImagenPin, resolverEnlaceCorto,
+  hayCupoDescarga, binYtDlp, versionYtDlp, correrYtDlp, envYtDlp, descargarVideo, descargarAudio, descargarImagenPin, resolverEnlaceCorto,
   borrarDescarga, limpiarDescargasViejas,
   HOSTS_IMAGEN, hostPermitido, fetchConTimeout, leerBufferConLimite, leerJsonConLimite, bajarImagenSegura,
 };
