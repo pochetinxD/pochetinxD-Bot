@@ -1,0 +1,72 @@
+# ============================================
+# render.yaml — Blueprint de Render (free)
+# pochetinxD-Bot como servicio web gratuito.
+#
+# En Render: New > Blueprint > este repo. Render lee
+# este archivo y crea el servicio solo. Las variables
+# con sync:false te las pide en el dashboard (tu
+# número NO va en este archivo, el repo es público).
+# Guía completa: docs/RENDER.md
+# ============================================
+services:
+  - type: web
+    name: pochetinxd-bot
+    runtime: node
+    plan: free
+    region: oregon
+    # Cada push a main redespliega solo. OJO: redesplegar
+    # borra auth_info/ y data/ (disco efímero): toca
+    # re-vincular con código y restaurar con !restaurar.
+    # Si eso te caga, apaga el auto-deploy en el dashboard
+    # (Settings > Build & Deploy > Auto-Deploy: Off).
+    autoDeployTrigger: commit
+    buildCommand: bash scripts/instalar-render.sh
+    startCommand: node index.js
+    # El bot responde "ok" en cualquier ruta (ver index.js);
+    # usa el PORT que inyecta Render, no hay que ponerlo.
+    healthCheckPath: /health
+    envVars:
+      # Node fijo: engines ">=20" sin tope haría que Render
+      # agarrara siempre el Node más nuevo que salga.
+      - key: NODE_VERSION
+        value: "24.24.0"
+      # Login con código de emparejamiento (sin QR): el código
+      # sale en los Logs del dashboard al primer arranque.
+      - key: USE_PAIRING_CODE
+        value: "true"
+      # Tu número con código de país, sin + ni espacios.
+      # Se pone en el dashboard de Render, nunca aquí.
+      - key: OWNER_NUMBER
+        sync: false
+      # Número al que va el código de vinculación. Si es el
+      # mismo del dueño, puedes dejarlo vacío en el dashboard.
+      - key: PAIRING_PHONE
+        sync: false
+      # Binarios que baja el build a ./bin (ver el script).
+      - key: YT_DLP_BIN
+        value: ./bin/yt-dlp
+      - key: FFMPEG_BIN
+        value: ./bin/ffmpeg
+      # Límites bajados a propósito para el free: 512 MB de
+      # RAM y ~5 GB/mes de ancho de banda. Un !dl de 100 MB
+      # se come el 2% del mes de un jalón.
+      - key: DESCARGA_MAX_MB
+        value: "50"
+      - key: AUDIO_MAX_MB
+        value: "25"
+      - key: DESCARGA_MAX_ALTURA
+        value: "480"
+      - key: DESCARGA_MAX_SIMULTANEAS
+        value: "1"
+      - key: STICKER_MAX_SIMULTANEAS
+        value: "1"
+      # Respaldo automático más seguido que en la PC: el
+      # disco de Render se borra al dormirse/redesplegar,
+      # así que el archivo de respaldo en tu chat es lo
+      # único que sobrevive. Cada 6 horas.
+      - key: RESPALDO_AUTO
+        value: "true"
+      - key: RESPALDO_CADA_HORAS
+        value: "6"
+      - key: ANTISPAM_ENABLED
+        value: "true"

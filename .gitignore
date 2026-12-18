@@ -19,6 +19,12 @@ yt-dlp
 ffmpeg.exe
 ffmpeg
 
+# Temporales de iniciar.bat mientras baja yt-dlp/ffmpeg
+yt-dlp-nuevo.exe
+ffmpeg-nuevo.exe
+ffmpeg-essentials-descarga.zip
+.ffmpeg-descarga-temporal/
+
 # Datos reales del bot (economía, niveles, avisos, AFK, gacha).
 # NO se suben. Solo el catálogo de gacha, los clasificados del
 # sitio (contenido público: URLs + género) y los ejemplos:
@@ -43,3 +49,6 @@ node_modules/
 
 # Cobertura de pruebas
 coverage/
+
+# Binarios que baja el build de Render (scripts/instalar-render.sh)
+bin/
