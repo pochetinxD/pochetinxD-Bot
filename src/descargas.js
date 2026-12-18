@@ -303,7 +303,7 @@ async function versionYtDlp(timeoutMs = 60000) {
 // Mensajes claros para el chat. El detalle crudo SOLO va a la consola:
 // el stderr de yt-dlp puede traer rutas locales y detalles de cookies,
 // y eso no se le muestra a cualquiera que use !dl.
-function traducirError(err, { timeoutMs, maxMB }) {
+function traducirError(err, { timeoutMs, maxMB, esAudio }) {
   const codigo = err && err.code;
   if (codigo === 'ENOENT' || codigo === 'EACCES') {
     console.error(`[DL] No pude ejecutar yt-dlp (${binYtDlp()}): [${codigo}] ${err.message}`);
@@ -321,6 +321,8 @@ function traducirError(err, { timeoutMs, maxMB }) {
   if (/http error 403|forbidden/.test(t)) return 'La plataforma bloqueó la descarga (403). Puede ser bloqueo al servidor del bot.';
   if (/not available in your country|geo.?restrict|blocked in your country/.test(t)) return 'Ese video está bloqueado en la región donde corre el bot.';
   if (/private|login|log in|sign in|cookies|authentication/.test(t)) return 'El video es privado o pide iniciar sesión, we.';
+  if (esAudio && /requested format is not available|format is not available|no video formats/.test(t)) return 'Esa plataforma no ofrece audio solo para ese link, we. Prueba con !mp4 o con otro link.';
+  if (/ffmpeg.*(not found|not installed)|ffprobe.*(not found|not installed)/.test(t)) return 'Falta ffmpeg en este equipo para sacar el audio, we. Avísale al dueño del bot.';
   if (/unavailable|has been removed|does not exist|http error 404|unsupported url|no video/.test(t)) return 'El video no está disponible o ya lo borraron, we.';
   if (/timed out|timeout|getaddrinfo|network is unreachable|connection (reset|refused)|unable to download webpage|temporary failure/.test(t)) return 'No pude conectarme a la plataforma (red o bloqueo). Intenta otra vez en un rato.';
   return 'La plataforma no me dejó bajar ese video, we.';
@@ -442,30 +444,80 @@ async function descargarVideo(url, opciones = {}) {
         return { ruta: img.ruta, plataforma, tamanoMB: img.tamanoMB, extension: img.extension, mimetype: img.mimetype, consulta, esImagen: true };
       } catch { return null; }
     };
-    const args = [
-      '--ignore-config', '--no-playlist', '--playlist-items', '1', '--no-warnings',
-      '--socket-timeout', '20', '--retries', '3', '--extractor-retries', '2',
-      // Corta la descarga si pasa del máximo (antes se bajaba todo y
-      // recién después se revisaba el tamaño).
-      '--max-filesize', `${maxMB}M`,
-      // Audio: solo el mejor stream de audio (m4a en YouTube casi
-      // siempre); sin conversión. Video: el
-      // mejor mp4 hasta la altura máxima.
-      '-f', esAudio ? 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio'
-        : `best[ext=mp4][height<=${alto}]/best[height<=${alto}]/best`,
-      '-o', path.join(dirTmp, esAudio ? 'audio.%(ext)s' : 'video.%(ext)s'),
-    ];
-    // Cookies opcionales para TikTok/IG/FB que piden login.
-    const cookies = path.resolve(RAIZ, config.COOKIES_FILE || 'cookies.txt');
-    if (fs.existsSync(cookies)) args.push('--cookies', cookies);
-    // '--' evita que un link raro se interprete como opción de yt-dlp.
-    args.push('--', urlYtDlp);
+    // extraerAudio: segundo intento de !play cuando la plataforma
+    // NO tiene stream solo-audio (TikTok/Instagram/Facebook/
+    // Pinterest solo ofrecen video+audio combinados, así que
+    // bestaudio no matchea nada y yt-dlp truena con "Requested
+    // format is not available": !play nunca bajaba de ahí). Se
+    // baja el combinado y yt-dlp/ffmpeg extrae el audio a m4a.
+    const construirArgs = (modo) => {
+      const extraerAudio = modo === 'extraer' || modo === 'extraer-ligero';
+      const ligero = modo === 'ligero' || modo === 'extraer-ligero';
+      const args = [
+        '--ignore-config', '--no-playlist', '--playlist-items', '1', '--no-warnings',
+        '--socket-timeout', '20', '--retries', '3', '--extractor-retries', '2',
+        // Corta la descarga si pasa del máximo (antes se bajaba todo y
+        // recién después se revisaba el tamaño).
+        '--max-filesize', `${maxMB}M`,
+        // Audio: solo el mejor stream de audio (m4a en YouTube casi
+        // siempre); sin conversión. Video: el
+        // mejor mp4 hasta la altura máxima.
+        // Audio con tope de bitrate: bestaudio a secas agarra el
+        // stream más pesado (opus/m4a de 160-256 kbps) y en rolas
+        // o mixes largos eso pasa de AUDIO_MAX_MB y --max-filesize
+        // mata la descarga siempre. 160 kbps sobra para WhatsApp.
+        // 'ligero' es el reintento tras chocar con el límite.
+        '-f', extraerAudio ? `best[height<=${ligero ? 360 : alto}]/best`
+          : esAudio && ligero ? 'bestaudio[abr<=64]/worstaudio'
+            : esAudio ? 'bestaudio[ext=m4a][abr<=160]/bestaudio[ext=webm][abr<=160]/bestaudio[abr<=160]/bestaudio[ext=m4a]/bestaudio'
+              : `best[ext=mp4][height<=${alto}]/best[height<=${alto}]/best`,
+        '-o', path.join(dirTmp, esAudio ? 'audio.%(ext)s' : 'video.%(ext)s'),
+      ];
+      if (extraerAudio) {
+        // binFfmpeg de stickers.js: misma resolución de ruta
+        // (raíz del bot, bin/ o PATH). require tardío para no
+        // acoplar módulos al cargar.
+        args.push('-x', '--audio-format', 'm4a',
+          '--ffmpeg-location', require('./stickers').binFfmpeg());
+      }
+      // Cookies opcionales para TikTok/IG/FB que piden login.
+      const cookies = path.resolve(RAIZ, config.COOKIES_FILE || 'cookies.txt');
+      if (fs.existsSync(cookies)) args.push('--cookies', cookies);
+      // '--' evita que un link raro se interprete como opción de yt-dlp.
+      args.push('--', urlYtDlp);
+      return args;
+    };
+    // Intentos de !play: normal -> extraer (sin stream solo-audio)
+    // -> ligero (chocó con --max-filesize: bitrate bajo). Cada
+    // reintento solo si el error anterior lo justifica.
     let salida;
-    try { salida = await ejecutar(args, timeoutMs); }
-    catch (err) {
-      const img = await intentarImagenPin();
-      if (img) return img;
-      throw new Error(traducirError(err, { timeoutMs, maxMB }));
+    let modo = 'normal';
+    for (;;) {
+      try { salida = await ejecutar(construirArgs(modo), timeoutMs); break; }
+      catch (err) {
+        const crudo = `${(err && err.stderr) || ''}\n${(err && err.stdout) || ''}\n${(err && err.message) || ''}`;
+        const sinFormato = /requested format is not available|format is not available|no video formats/i.test(crudo);
+        const muyPesado = /max-filesize|larger than/i.test(crudo);
+        if (esAudio && !(err && (err.killed || err.signal)) && modo === 'normal' && sinFormato) {
+          modo = 'extraer'; continue;
+        }
+        if (esAudio && !(err && (err.killed || err.signal)) && muyPesado
+          && (modo === 'normal' || modo === 'extraer')) {
+          modo = modo === 'normal' ? 'ligero' : 'extraer-ligero'; continue;
+        }
+        const img = await intentarImagenPin();
+        if (img) return img;
+        throw new Error(traducirError(err, { timeoutMs, maxMB, esAudio }));
+      }
+    }
+    // --max-filesize también puede salir con código 0 y sin
+    // archivo: mismo reintento ligero antes de rendirse.
+    if (esAudio && !archivosDescargados(dirTmp).length
+      && (modo === 'normal' || modo === 'extraer')
+      && /max-filesize|larger than/i.test(`${(salida && salida.stdout) || ''}\n${(salida && salida.stderr) || ''}`)) {
+      try {
+        salida = await ejecutar(construirArgs(modo === 'normal' ? 'ligero' : 'extraer-ligero'), timeoutMs);
+      } catch (err) { throw new Error(traducirError(err, { timeoutMs, maxMB, esAudio })); }
     }
     const archivos = archivosDescargados(dirTmp);
     if (!archivos.length) {

@@ -138,7 +138,7 @@ test('descargarAudio: formato bestaudio y límite 70 MB', async () => {
   });
   try {
     const iFormato = argsVistos.indexOf('-f');
-    assert.equal(argsVistos[iFormato + 1], 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio');
+    assert.equal(argsVistos[iFormato + 1], 'bestaudio[ext=m4a][abr<=160]/bestaudio[ext=webm][abr<=160]/bestaudio[abr<=160]/bestaudio[ext=m4a]/bestaudio');
     const iMax = argsVistos.indexOf('--max-filesize');
     assert.equal(argsVistos[iMax + 1], '70M');
     const iOut = argsVistos.indexOf('-o');
@@ -157,6 +157,53 @@ test('descargarAudio con búsqueda: ytsearch1 + formato de audio', async () => {
     const iFormato = argsVistos.indexOf('-f');
     assert.ok(argsVistos[iFormato + 1].startsWith('bestaudio'));
     assert.equal(r.consulta, 'doors soundtrack');
+  } finally { d.borrarDescarga(r.ruta); }
+});
+
+test('descargarAudio sin stream solo-audio (TikTok): extrae audio del combinado', async (t) => {
+  silenciar(t);
+  const llamadas = [];
+  const r = await d.descargarAudio(URL_OK, {
+    ejecutor: async (args) => {
+      llamadas.push(args);
+      if (llamadas.length === 1) {
+        const err = new Error('Command failed');
+        err.stderr = 'ERROR: [TikTok] 123: Requested format is not available. Use --list-formats for a list of available formats';
+        throw err;
+      }
+      crear(args, 'audio.m4a');
+      return ok();
+    },
+  });
+  try {
+    assert.equal(llamadas.length, 2, 'debe reintentar extrayendo audio');
+    assert.ok(llamadas[1].includes('-x'));
+    assert.equal(llamadas[1][llamadas[1].indexOf('--audio-format') + 1], 'm4a');
+    assert.ok(llamadas[1].includes('--ffmpeg-location'));
+    assert.equal(r.extension, 'm4a');
+    assert.equal(r.mimetype, 'audio/mp4');
+  } finally { d.borrarDescarga(r.ruta); }
+});
+
+test('descargarAudio que choca con max-filesize: reintenta ligero (abr<=64)', async (t) => {
+  silenciar(t);
+  const llamadas = [];
+  const r = await d.descargarAudio('https://www.youtube.com/watch?v=x', {
+    ejecutor: async (args) => {
+      llamadas.push(args);
+      if (llamadas.length === 1) {
+        const err = new Error('Command failed');
+        err.stderr = 'ERROR: File is larger than max-filesize (70.0 MiB).';
+        throw err;
+      }
+      crear(args, 'audio.m4a');
+      return ok();
+    },
+  });
+  try {
+    assert.equal(llamadas.length, 2);
+    assert.equal(llamadas[1][llamadas[1].indexOf('-f') + 1], 'bestaudio[abr<=64]/worstaudio');
+    assert.equal(r.extension, 'm4a');
   } finally { d.borrarDescarga(r.ruta); }
 });
 
