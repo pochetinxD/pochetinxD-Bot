@@ -344,3 +344,39 @@ test('el menú anuncia !s y !sa', () => {
   assert.match(menu, /!s — foto o video a sticker/);
   assert.match(menu, /!sa — video a sticker con su audio original/);
 });
+
+test('convertirSticker: un stream (no Buffer) se rechaza como vacío', async () => {
+  // Baileys sin 'buffer' devuelve un stream: sin .length útil.
+  await assert.rejects(
+    s.convertirSticker({ buffer: { pipe() {} }, tipo: 'imagen' }, { ejecutor: ejecutorFalso() }),
+    /llegó vacío/,
+  );
+});
+
+test('comando !s: pide la media como buffer (así lo exige Baileys 7)', async (t) => {
+  silenciar(t);
+  let tipoPedido;
+  const ctx = {
+    msg: {
+      message: {
+        extendedTextMessage: {
+          text: '!s',
+          contextInfo: {
+            stanzaId: 'F7',
+            quotedMessage: { imageMessage: { mimetype: 'image/jpeg', fileLength: 100 } },
+          },
+        },
+      },
+    },
+    jid: JID,
+    sock: {
+      sendMessage: async () => {},
+      downloadMediaMessage: async (_msg, tipo) => {
+        tipoPedido = tipo;
+        throw new Error('corte de prueba');
+      },
+    },
+  };
+  await procesarComando('!s', ctx);
+  assert.equal(tipoPedido, 'buffer');
+});

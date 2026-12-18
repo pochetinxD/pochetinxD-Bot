@@ -13,7 +13,7 @@ const {
   remitenteDe,
 } = require('../src/groupmeta');
 
-const TELEFONO = '526565920359';
+const TELEFONO = '526560000000';
 const LID = '123456789012345';
 const JID_TELEFONO = `${TELEFONO}@s.whatsapp.net`;
 const JID_LID = `${LID}@lid`;

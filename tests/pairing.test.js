@@ -12,14 +12,14 @@ const {
 } = require('../src/pairing');
 
 test('normalizarTelefono quita +, espacios y guiones', () => {
-  assert.equal(normalizarTelefono('+52 656 592-0359'), '526565920359');
-  assert.equal(normalizarTelefono('(656) 592 0359'), '6565920359');
+  assert.equal(normalizarTelefono('+52 656 000-0000'), '526560000000');
+  assert.equal(normalizarTelefono('(656) 000 0000'), '6560000000');
   assert.equal(normalizarTelefono(null), '');
 });
 
 test('telefonoPairing usa PAIRING_PHONE y cae a OWNER_NUMBER', () => {
-  assert.equal(telefonoPairing({ PAIRING_PHONE: '5215512345678', OWNER_NUMBER: '526565920359' }), '5215512345678');
-  assert.equal(telefonoPairing({ PAIRING_PHONE: '', OWNER_NUMBER: '+526565920359' }), '526565920359');
+  assert.equal(telefonoPairing({ PAIRING_PHONE: '5215512345678', OWNER_NUMBER: '5216560000000' }), '5215512345678');
+  assert.equal(telefonoPairing({ PAIRING_PHONE: '', OWNER_NUMBER: '+5216560000000' }), '5216560000000');
   assert.equal(telefonoPairing({ PAIRING_PHONE: '', OWNER_NUMBER: '5210000000000' }), '5210000000000');
 });
 
@@ -63,11 +63,11 @@ test('pedirCodigo llama a Baileys con el número normalizado y formatea', async 
   const sockFalso = {
     requestPairingCode: async (numero) => { pedido = numero; return 'abcd1234'; },
   };
-  assert.equal(await pedirCodigo(sockFalso, '+52 656 592 0359'), 'ABCD-1234');
-  assert.equal(pedido, '526565920359');
+  assert.equal(await pedirCodigo(sockFalso, '+52 656 000 0000'), 'ABCD-1234');
+  assert.equal(pedido, '526560000000');
 });
 
 test('pedirCodigo falla claro si el sock no trae el método o el número es inválido', async () => {
-  await assert.rejects(() => pedirCodigo({}, '526565920359'), /requestPairingCode/);
+  await assert.rejects(() => pedirCodigo({}, '526560000000'), /requestPairingCode/);
   await assert.rejects(() => pedirCodigo({ requestPairingCode: async () => 'x' }, 'abc'), /inválido/);
 });

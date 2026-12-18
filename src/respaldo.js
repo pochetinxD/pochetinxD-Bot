@@ -127,6 +127,28 @@ function restaurarRespaldo(obj, guardar = store.save) {
   return { ok: true, archivos: restaurados };
 }
 
+// Copia los datos actuales a <archivo>.previo.bak (una sola copia
+// por archivo, se sobreescribe en cada restauración). Se llama
+// ANTES de restaurar: si el respaldo trae datos viejos o la
+// restauración falla a la mitad, lo anterior sigue en data/ para
+// recuperarlo a mano. *.bak está en .gitignore, no se sube al repo.
+// Devuelve los nombres copiados.
+function copiaPreviaDatos(dirDatos = store.DATA_DIR) {
+  store.flushAll();
+  const copiados = [];
+  for (const nombre of ARCHIVOS_RESPALDO) {
+    const origen = path.join(dirDatos, nombre);
+    if (!fs.existsSync(origen)) continue;
+    try {
+      fs.copyFileSync(origen, `${origen}.previo.bak`);
+      copiados.push(nombre);
+    } catch (err) {
+      console.warn(`[RESPALDO] no pude copiar ${nombre} antes de restaurar: ${err.message}`);
+    }
+  }
+  return copiados;
+}
+
 function escribirRespaldoTemporal(bundle) {
   const ruta = path.join(os.tmpdir(), nombreRespaldo());
   fs.writeFileSync(ruta, JSON.stringify(bundle, null, 2), 'utf8');
@@ -235,6 +257,7 @@ module.exports = {
   crearRespaldo,
   validarRespaldo,
   restaurarRespaldo,
+  copiaPreviaDatos,
   escribirRespaldoTemporal,
   jidDueno,
   jidDestinoRespaldo,

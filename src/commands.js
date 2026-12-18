@@ -348,7 +348,9 @@ async function procesarComando(texto, ctx = {}) {
       }
       let buffer;
       try {
-        buffer = await ctx.sock.downloadMediaMessage(media.mensaje);
+        // Ojo: sin el 'buffer', Baileys 7 devuelve un stream (no un
+        // Buffer) y convertirSticker lo rechazaba como vacío.
+        buffer = await ctx.sock.downloadMediaMessage(media.mensaje, 'buffer', {});
       } catch (err) {
         console.error('[STICKER] no pude bajar la media:', err.message);
         return 'No pude bajar esa foto o video, we. Mándala de nuevo y reintenta.';
@@ -463,11 +465,11 @@ async function procesarComando(texto, ctx = {}) {
       if (tamano > respaldo.MAX_RESPALDO_BYTES) return 'Ese archivo pesa demasiado para ser un respaldo, we.';
       let buf;
       try {
-        buf = await ctx.sock.downloadMediaMessage(ctx.msg);
+        buf = await ctx.sock.downloadMediaMessage(ctx.msg, 'buffer', {}); // sin 'buffer' Baileys devuelve un stream
       } catch (err) {
         return `No pude bajar el archivo, we (${err.message}). Mándalo de nuevo.`;
       }
-      if (!buf || !buf.length) return 'El archivo llegó vacío, we. Mándalo de nuevo.';
+      if (!Buffer.isBuffer(buf) || !buf.length) return 'El archivo llegó vacío, we. Mándalo de nuevo.';
       // fileLength lo declara quien manda el mensaje (se puede mentir):
       // se revisa también el tamaño real ya descargado.
       if (buf.length > respaldo.MAX_RESPALDO_BYTES) return 'Ese archivo pesa demasiado para ser un respaldo, we.';
@@ -477,9 +479,20 @@ async function procesarComando(texto, ctx = {}) {
       } catch {
         return 'Ese archivo no es un respaldo válido (no es JSON), we.';
       }
+      // Validar TODO antes de tocar datos, y guardar copia de lo
+      // actual (*.previo.bak en data/): si el respaldo trae datos
+      // viejos o algo falla a la mitad, lo anterior no se pierde.
+      const v = respaldo.validarRespaldo(obj);
+      if (!v.ok) return `No se pudo restaurar, we. ${v.error}`;
+      respaldo.copiaPreviaDatos();
       const r = respaldo.restaurarRespaldo(obj);
-      if (!r.ok) return `No se pudo restaurar, we. ${r.error}`;
-      return `✅ Restaurados ${r.archivos.length} archivo(s): ${r.archivos.join(', ')}. Los datos ya están de vuelta.`;
+      if (!r.ok) {
+        const parcial = r.restaurados && r.restaurados.length
+          ? ` Ya se habían restaurado: ${r.restaurados.join(', ')} (lo anterior quedó como *.previo.bak en data/).`
+          : '';
+        return `No se pudo restaurar, we. ${r.error}${parcial}`;
+      }
+      return `✅ Restaurados ${r.archivos.length} archivo(s): ${r.archivos.join(', ')}. Los datos ya están de vuelta. Lo anterior quedó como *.previo.bak en data/ por si acaso.`;
     }
 
     // ---- Economía ----

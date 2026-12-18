@@ -426,3 +426,65 @@ test('limpiarDescargasViejas borra las huérfanas y respeta las recientes', () =
   assert.equal(fs.existsSync(nuevo), true);
   fs.rmSync(nuevo, { recursive: true, force: true });
 });
+
+test('hostPermitido: solo nekos.best y pinimg.com (y subdominios)', () => {
+  assert.equal(d.hostPermitido('https://i.pinimg.com/originals/a.jpg'), true);
+  assert.equal(d.hostPermitido('https://nekos.best/api/v2/neko/a.png'), true);
+  assert.equal(d.hostPermitido('http://localhost:8080/a.jpg'), false);
+  assert.equal(d.hostPermitido('http://169.254.169.254/latest/meta-data/a.jpg'), false);
+  assert.equal(d.hostPermitido('https://pinimg.com.evil.com/a.jpg'), false);
+  assert.equal(d.hostPermitido('https://evilpinimg.com/a.jpg'), false);
+  assert.equal(d.hostPermitido('https://i.pinimg.com/a.jpg', ['nekos.best']), false);
+});
+
+test('resolverEnlaceCorto: si la redirección termina fuera de Pinterest, se queda el link original', async () => {
+  const fetchRaro = async () => ({ url: 'http://localhost:9999/secreto' });
+  assert.equal(await d.resolverEnlaceCorto('https://pin.it/abc123', fetchRaro), 'https://pin.it/abc123');
+  const fetchOtro = async () => ({ url: 'https://www.youtube.com/watch?v=x' });
+  assert.equal(await d.resolverEnlaceCorto('https://pin.it/abc123', fetchOtro), 'https://pin.it/abc123');
+});
+
+test('leerBufferConLimite: rechaza por content-length y corta el stream al pasarse', async () => {
+  const conCabecera = {
+    headers: { get: () => String(10 * 1024 * 1024) },
+    arrayBuffer: async () => new ArrayBuffer(1),
+  };
+  await assert.rejects(() => d.leerBufferConLimite(conCabecera, 1024), /pesa más del máximo/);
+  // Stream que manda más de lo permitido: se corta sin leerlo todo.
+  let cancelado = false;
+  const trozos = [new Uint8Array(600), new Uint8Array(600), new Uint8Array(600)];
+  const conStream = {
+    headers: { get: () => null },
+    body: {
+      getReader: () => ({
+        read: async () => (trozos.length ? { done: false, value: trozos.shift() } : { done: true }),
+        cancel: async () => { cancelado = true; },
+      }),
+    },
+  };
+  await assert.rejects(() => d.leerBufferConLimite(conStream, 1024), /pesa más del máximo/);
+  assert.equal(cancelado, true);
+  assert.equal(trozos.length, 1, 'no debió seguir leyendo tras pasarse');
+  const chico = { arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer };
+  assert.equal((await d.leerBufferConLimite(chico, 1024)).length, 3);
+});
+
+test('bajarImagenSegura: host no permitido y redirección a otro host se rechazan', async () => {
+  let pedidos = 0;
+  const fetchContador = async () => { pedidos++; return { ok: true, arrayBuffer: async () => new ArrayBuffer(1) }; };
+  await assert.rejects(
+    () => d.bajarImagenSegura(fetchContador, 'http://localhost:8080/a.jpg', { maxBytes: 1024 }),
+    /host no permitido/,
+  );
+  assert.equal(pedidos, 0, 'ni siquiera debió pedir la URL');
+  // La URL inicial es buena pero redirige a la red interna.
+  const fetchRedirige = async () => ({
+    ok: true,
+    url: 'http://169.254.169.254/a.jpg',
+    arrayBuffer: async () => new ArrayBuffer(1),
+  });
+  await assert.rejects(
+    () => d.bajarImagenSegura(fetchRedirige, 'https://i.pinimg.com/a.jpg', { maxBytes: 1024 }),
+    /host no permitido/,
+  );
+});

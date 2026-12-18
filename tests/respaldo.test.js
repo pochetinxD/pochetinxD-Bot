@@ -316,3 +316,40 @@ describe('respaldo: comando !restaurar', () => {
     assert.equal(enviados, 0);
   });
 });
+
+describe('respaldo: !restaurar pide buffer y deja copia previa', () => {
+  const ctxBase = (sock) => ({
+    esDueno: true,
+    sender: '5216560000000@s.whatsapp.net',
+    jid: '5216560000000@s.whatsapp.net',
+    sock,
+    msg: { key: {}, message: { documentMessage: { fileLength: 200 } } },
+  });
+
+  it('pide el archivo como buffer (sin eso Baileys 7 devuelve un stream)', async () => {
+    let tipoPedido;
+    // Simula la API real: sin 'buffer' devuelve un stream sin .length.
+    const sock = {
+      downloadMediaMessage: async (_msg, tipo) => {
+        tipoPedido = tipo;
+        return tipo === 'buffer' ? Buffer.from('esto no es json') : { pipe() {} };
+      },
+    };
+    const r = await procesarComando('!restaurar', ctxBase(sock));
+    assert.equal(tipoPedido, 'buffer');
+    assert.match(r, /no es JSON/);
+  });
+
+  it('copiaPreviaDatos guarda <archivo>.previo.bak solo de lo que existe', () => {
+    const dir = dirTemp();
+    escribir(dir, 'economy.json', { a: { coins: 1 } });
+    escribir(dir, 'waifus.json', [{ nombre: 'Noe' }]); // catálogo: no se copia
+    const copiados = respaldo.copiaPreviaDatos(dir);
+    assert.deepEqual(copiados, ['economy.json']);
+    assert.equal(
+      fs.readFileSync(path.join(dir, 'economy.json.previo.bak'), 'utf8'),
+      JSON.stringify({ a: { coins: 1 } }),
+    );
+    assert.equal(fs.existsSync(path.join(dir, 'level.json.previo.bak')), false);
+  });
+});

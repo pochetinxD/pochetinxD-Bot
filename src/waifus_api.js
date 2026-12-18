@@ -13,7 +13,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const config = require('../config');
-const { mimePorExtension } = require('./descargas');
+const { mimePorExtension, hostPermitido, fetchConTimeout, leerJsonConLimite, bajarImagenSegura } = require('./descargas');
 
 const PREFIJO_TMP = 'pochetinxd-dl-';
 const URL_DEFAULT = 'https://nekos.best/api/v2/waifu';
@@ -34,9 +34,9 @@ async function obtenerImagenWaifu(opciones = {}) {
   const urlApi = config.WAIFU_API_URL || URL_DEFAULT;
   let json;
   try {
-    const res = await fetchImpl(urlApi);
+    const res = await fetchConTimeout(fetchImpl, urlApi);
     if (!res || !res.ok) throw new Error('nekos.best no respondió');
-    json = await res.json();
+    json = await leerJsonConLimite(res, 1024 * 1024);
   } catch (err) {
     if (err && err.message === 'nekos.best no respondió') throw err;
     throw new Error('no pude conectarme a nekos.best');
@@ -46,9 +46,13 @@ async function obtenerImagenWaifu(opciones = {}) {
   if (typeof urlImagen !== 'string' || !/^https?:\/\/\S+\.(jpg|jpeg|png|webp|gif)(\?\S*)?$/i.test(urlImagen)) {
     throw new Error('nekos.best me respondió raro');
   }
-  const res = await fetchImpl(urlImagen);
-  if (!res || !res.ok) throw new Error('no se pudo bajar la imagen');
-  const buf = Buffer.from(await res.arrayBuffer());
+  // La URL de la imagen viene en la respuesta de la API: se exige
+  // que sea de nekos.best (ni redirecciones a otro host) y se baja
+  // con límite de tamaño sin cargar todo a memoria.
+  if (!hostPermitido(urlImagen, ['nekos.best'])) throw new Error('nekos.best me respondió raro');
+  const buf = await bajarImagenSegura(fetchImpl, urlImagen, {
+    hosts: ['nekos.best'], maxBytes: maxMB * 1024 * 1024,
+  });
   const tamanoMB = buf.length / (1024 * 1024);
   if (tamanoMB > maxMB) throw new Error('la imagen pesa más del máximo');
   if (buf.length === 0) throw new Error('la imagen salió vacía');

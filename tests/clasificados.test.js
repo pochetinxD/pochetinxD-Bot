@@ -93,3 +93,10 @@ test('imagenClasificadaAlAzar: sin pool no hay imagen', async () => {
   limpiar();
   await assert.rejects(c.imagenClasificadaAlAzar({ fetch: fetchFalso({}) }), /todavía no hay/);
 });
+
+test('validarRegistro: rechaza imágenes que no son de nekos.best', () => {
+  assert.ok(c.validarRegistro(REGISTRO_OK));
+  assert.equal(c.validarRegistro({ ...REGISTRO_OK, imagen_url: 'http://localhost:8080/a.png' }), null);
+  assert.equal(c.validarRegistro({ ...REGISTRO_OK, imagen_url: 'http://169.254.169.254/a.png' }), null);
+  assert.equal(c.validarRegistro({ ...REGISTRO_OK, imagen_url: 'https://nekos.best.evil.com/a.png' }), null);
+});

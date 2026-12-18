@@ -14,7 +14,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const config = require('../config');
-const { mimePorExtension, borrarDescarga } = require('./descargas');
+const { mimePorExtension, borrarDescarga, hostPermitido, fetchConTimeout, leerJsonConLimite, bajarImagenSegura } = require('./descargas');
 
 const API_URL = 'https://www.pinterest.com/resource/BaseSearchResource/get/';
 // OJO: este prefijo debe ser el mismo que PREFIJO_TMP de
@@ -48,15 +48,17 @@ function urlFotoPin(pin) {
   if (!imgs || typeof imgs !== 'object') return null;
   const url = (imgs['736x'] && imgs['736x'].url) || (imgs.orig && imgs.orig.url) || null;
   if (typeof url !== 'string' || !/^https?:\/\/\S+\.(jpg|jpeg|png|webp|gif)(\?\S*)?$/i.test(url)) return null;
+  // Las fotos de Pinterest viven en pinimg.com; otra cosa no se baja.
+  if (!hostPermitido(url, ['pinimg.com'])) return null;
   return url;
 }
 
 // Baja una imagen por fetch al temporal. Devuelve
 // { ruta, tamanoMB, extension, mimetype }.
 async function bajarFoto(url, dirTmp, indice, maxMB, fetchImpl) {
-  const res = await fetchImpl(url);
-  if (!res || !res.ok) throw new Error('no se pudo bajar la foto');
-  const buf = Buffer.from(await res.arrayBuffer());
+  const buf = await bajarImagenSegura(fetchImpl, url, {
+    hosts: ['pinimg.com'], maxBytes: maxMB * 1024 * 1024,
+  }).catch(() => { throw new Error('no se pudo bajar la foto'); });
   const tamanoMB = buf.length / (1024 * 1024);
   if (tamanoMB > maxMB) throw new Error('la foto pesa más del máximo');
   if (buf.length === 0) throw new Error('la foto salió vacía');
@@ -81,9 +83,9 @@ async function buscarPinterest(consulta, cantidad = 7, opciones = {}) {
   }));
   let json;
   try {
-    const res = await fetchImpl(`${API_URL}?data=${data}`, { headers: HEADERS });
+    const res = await fetchConTimeout(fetchImpl, `${API_URL}?data=${data}`, { headers: HEADERS });
     if (!res || !res.ok) throw new Error('Pinterest no me dejó buscar, we. Prueba más tarde.');
-    json = await res.json();
+    json = await leerJsonConLimite(res, 5 * 1024 * 1024);
   } catch (err) {
     if (err && err.message && err.message.startsWith('Pinterest no me dejó')) throw err;
     throw new Error('No pude conectarme a Pinterest, we. Prueba más tarde.');

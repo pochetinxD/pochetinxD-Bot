@@ -14,7 +14,7 @@ Bot propio de WhatsApp con [Baileys](https://github.com/WhiskeySockets/Baileys) 
 - `src/bienvenida.js` — bienvenida/despedida al entrar/salir del grupo
 - `src/muteados.js` — mute por tiempo en grupo (!mute/!unmute/!mutelist)
 - `src/economy.js` — monedas, daily, trabajo, apuestas, tienda (local)
-- `src/gacha.js` — gacha con 12 personajes inventados (solo texto)
+- `src/gacha.js` — gacha con 12 personajes inventados (con imagen de nekos.best/clasificados)
 - `src/level.js` — XP por mensaje y niveles
 - `src/afk.js` — estado AFK
 - `src/store.js` — guardado local en JSON (`data/`)
@@ -23,7 +23,7 @@ Bot propio de WhatsApp con [Baileys](https://github.com/WhiskeySockets/Baileys) 
 
 ## Comandos
 
-Todos con prefijo `!` y pasando por el antispam. Sin APIs externas.
+Todos con prefijo `!` y pasando por el antispam. Sin APIs de pago ni llaves.
 
 ### 💰 Economía (monedas de juego, sin dinero real)
 
@@ -185,25 +185,20 @@ Requiere **Node 20 o mayor** (Baileys 7 lo exige; revisa con `node -v`).
 
 ```bash
 # 1. Entra a la carpeta
-cd whatsapp-bot
+cd pochetinxD-Bot
 
 # 2. Instala dependencias
 npm install
 
 # 3. Configura tu número de dueño
 cp .env.example .env
-# Abre .env y pon tu número en OWNER_NUMBER, ej: 5215512345678
-# O edítalo directo en config.js
+# Abre .env y pon tu número en OWNER_NUMBER, ej: 5210000000000
+# (el número va SOLO en tu .env: config.js es público y trae el
+# default vacío a propósito. El .env.example trae todas las opciones)
 
 # 4. Corre el bot
 npm start
 ```
-
-Te va a salir un **QR en la terminal**. Escanéalo con:
-
-WhatsApp → ⋮ → **Dispositivos vinculados** → **Vincular un dispositivo**
-
-La sesión queda guardada en `auth_info/`. La próxima vez ya no pide QR, entra directo. Si cierras sesión desde el teléfono, borra esa carpeta y vuelve a escanear.
 
 ### Entrar con código (sin QR, es el default)
 
@@ -266,7 +261,7 @@ Si el bot te mutea mucho a ti o a tus amigos, sube los números o mételos en `W
 ## Estructura
 
 ```
-whatsapp-bot/
+pochetinxD-Bot/
 ├── index.js            # conexión + QR + auto-reconexión + XP/AFK/antilink
 ├── config.js           # configuración y límites
 ├── src/
@@ -276,6 +271,15 @@ whatsapp-bot/
 │   ├── ajustes.js      # ajustes por grupo (!ajustes/!ajuste)
 │   ├── economy.js      # monedas, daily, apuestas, tienda
 │   ├── gacha.js        # roll/claim/harem (personajes locales)
+│   ├── bienvenida.js   # bienvenida/despedida
+│   ├── muteados.js     # mute por tiempo
+│   ├── respaldo.js     # !respaldo / !restaurar
+│   ├── descargas.js    # !dl / !play (yt-dlp)
+│   ├── pinterest.js    # !pin
+│   ├── clasificados.js # imágenes clasificadas del sitio
+│   ├── waifus_api.js   # imagen de nekos.best para !rollwaifu
+│   ├── groupmeta.js    # identidad de participantes (@lid/teléfono)
+│   ├── pairing.js      # login con código de emparejamiento
 │   ├── level.js        # XP y niveles
 │   ├── afk.js          # estado AFK
 │   ├── stickers.js     # !s/!sa: foto/video a sticker (ffmpeg)
@@ -292,7 +296,7 @@ whatsapp-bot/
 
 ## Lo que NO tiene (a propósito)
 
-- **Sin APIs externas**: nada de descargas (YouTube, TikTok, Instagram...), nada de imágenes de anime por API, nada de NSFW. Todo es local: si algo necesitaba una API, se dejó fuera.
+- **Sin APIs de pago ni llaves**: lo único externo es yt-dlp y ffmpeg (binarios que instalas tú), nekos.best (imágenes SFW, gratis, sin llave) y la búsqueda de Pinterest. Nada de NSFW. Todo lo demás (economía, gacha, niveles, antispam) es local.
 - **Sin comandos de dueño peligrosos**: no hay `exec`, `eval`, `restart` ni `update` por chat. Eso es una puerta abierta a que te hackeen el bot.
 - **Sin respuestas automáticas a todo**: el bot solo contesta comandos con `!`, por diseño, para no parecer robot.
 
@@ -306,7 +310,7 @@ Cambios internos; los comandos y la estructura no cambiaron:
 - **Admins protegidos**: nunca se expulsa al bot, al dueño, al creador del grupo ni a un admin (salvo el dueño); los avisos a un admin no terminan en expulsión; `!link` ya verifica que el bot sea admin antes de pedir el código.
 - **Menos trabajo por mensaje**: los metadatos del grupo se cachean 45 s y solo se consultan cuando hace falta (comando, antilink o solo-admins).
 - **Licencia MIT** incluida (`LICENSE`).
-- **Pruebas**: `npm test` (Node built-in, sin frameworks) — 24 pruebas de store, antispam, permisos de grupo y comandos. `npm run check` valida la sintaxis de todos los módulos.
+- **Pruebas**: `npm test` (Node built-in, sin frameworks) — más de 220 pruebas de store, antispam, permisos de grupo, comandos, descargas, respaldo y stickers. `npm run check` valida la sintaxis de todos los módulos.
 
 ## Si algo falla
 

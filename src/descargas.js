@@ -110,6 +110,89 @@ function detectarPlataforma(url) {
 // ¿Es un link válido de una plataforma soportada?
 function esUrlVideo(url) { return detectarPlataforma(url) !== null; }
 
+
+// ---- Fetch seguro para imágenes/JSON (hosts, timeout, tamaño) ----
+// Las URLs de imágenes vienen de respuestas externas (nekos.best,
+// Pinterest, JSON de clasificados): sin validar el host, una
+// respuesta alterada o una redirección podría apuntar a localhost
+// o a la red interna (SSRF) y el bot bajaría eso. Solo se aceptan
+// los hosts de donde de verdad salen las imágenes.
+const HOSTS_IMAGEN = ['nekos.best', 'pinimg.com'];
+
+function hostPermitido(url, lista = HOSTS_IMAGEN) {
+  const host = hostDe(url);
+  if (!host) return false;
+  return lista.some((d) => host === d || host.endsWith('.' + d));
+}
+
+// fetch con timeout: sin esto, un servidor que no responde deja el
+// comando colgado para siempre. AbortSignal.timeout existe en
+// Node >= 17.3 (el bot pide >= 20).
+function fetchConTimeout(fetchImpl, url, opciones = {}, timeoutMs = 15000) {
+  return fetchImpl(url, { ...opciones, signal: AbortSignal.timeout(timeoutMs) });
+}
+
+// Lee el cuerpo sin pasarse de maxBytes: revisa content-length y,
+// si hay stream, corta en cuanto se pasa (antes se cargaba TODO a
+// memoria con arrayBuffer() y recién después se revisaba el peso,
+// así que un archivo gigante tumbaba el proceso por RAM).
+async function leerBufferConLimite(res, maxBytes) {
+  const declarado = res && res.headers && typeof res.headers.get === 'function'
+    ? Number(res.headers.get('content-length')) : NaN;
+  if (Number.isFinite(declarado) && declarado > maxBytes) {
+    throw new Error('El archivo pesa más del máximo permitido, we.');
+  }
+  if (res.body && typeof res.body.getReader === 'function') {
+    const lector = res.body.getReader();
+    const trozos = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await lector.read();
+      if (done) break;
+      total += value.length;
+      if (total > maxBytes) {
+        try { await lector.cancel(); } catch { /* ya cerrado */ }
+        throw new Error('El archivo pesa más del máximo permitido, we.');
+      }
+      trozos.push(value);
+    }
+    return Buffer.concat(trozos);
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > maxBytes) throw new Error('El archivo pesa más del máximo permitido, we.');
+  return buf;
+}
+
+// JSON con límite de tamaño (misma idea que leerBufferConLimite).
+// Con fetch real se lee el stream; el res.json() queda como
+// respaldo para respuestas sin cuerpo legible (pruebas).
+async function leerJsonConLimite(res, maxBytes) {
+  if (res.body && typeof res.body.getReader === 'function') {
+    const buf = await leerBufferConLimite(res, maxBytes);
+    return JSON.parse(buf.toString('utf8'));
+  }
+  const declarado = res.headers && typeof res.headers.get === 'function'
+    ? Number(res.headers.get('content-length')) : NaN;
+  if (Number.isFinite(declarado) && declarado > maxBytes) {
+    throw new Error('La respuesta pesa más del máximo permitido, we.');
+  }
+  return res.json();
+}
+
+// Baja una imagen validando el host ANTES de pedirla y también el
+// host final tras redirecciones (res.url): validar solo la URL
+// inicial no sirve si el servidor redirige a otro lado.
+async function bajarImagenSegura(fetchImpl, url, { hosts = HOSTS_IMAGEN, maxBytes, timeoutMs = 15000 } = {}) {
+  if (!hostPermitido(url, hosts)) throw new Error('la imagen viene de un host no permitido');
+  const res = await fetchConTimeout(fetchImpl, url, {}, timeoutMs);
+  if (!res || !res.ok) throw new Error('no se pudo bajar la imagen');
+  if (typeof res.url === 'string' && res.url && !hostPermitido(res.url, hosts)) {
+    try { if (res.body && res.body.cancel) await res.body.cancel(); } catch { /* sin cuerpo */ }
+    throw new Error('la imagen viene de un host no permitido');
+  }
+  return leerBufferConLimite(res, maxBytes);
+}
+
 // Mimetypes de audio para !play. !play no convierte el audio
 // (ffmpeg solo se usa para stickers): se baja el stream tal cual viene (m4a en YouTube casi
 // siempre), así que el mimetype sale de la extensión real.
@@ -208,8 +291,15 @@ async function resolverEnlaceCorto(url, fetchImpl) {
   const host = hostDe(url);
   if (!host || !(host === 'pin.it' || host.endsWith('.pin.it'))) return url;
   try {
-    const res = await (fetchImpl || fetch)(url, { redirect: 'follow' });
-    if (res && typeof res.url === 'string' && res.url) return res.url;
+    const res = await fetchConTimeout(fetchImpl || fetch, url, { redirect: 'follow' });
+    try { if (res && res.body && res.body.cancel) await res.body.cancel(); } catch { /* sin cuerpo */ }
+    // El destino también tiene que ser Pinterest: si la redirección
+    // termina en otro host (localhost, red interna, lo que sea), no
+    // se le pasa a yt-dlp y se deja el link corto original.
+    if (res && typeof res.url === 'string' && res.url) {
+      const destino = detectarPlataforma(res.url);
+      if (destino && destino.id === 'pinterest') return res.url;
+    }
   } catch { /* mejor esfuerzo */ }
   return url;
 }
@@ -229,9 +319,11 @@ async function descargarImagenPin(urlPin, dirTmp, maxMB, opciones = {}) {
     .find((l) => /^https?:\/\/\S+\.(jpg|jpeg|png|webp|gif)(\?\S*)?$/i.test(l));
   if (!linea) throw new Error('sin miniatura');
   const ext = (new URL(linea).pathname.split('.').pop() || 'jpg').toLowerCase();
-  const res = await (opciones.fetch || fetch)(linea);
-  if (!res || !res.ok) throw new Error('no se pudo bajar la imagen');
-  const buf = Buffer.from(await res.arrayBuffer());
+  // La URL de la miniatura sale de yt-dlp, pero igual se valida el
+  // host (pinimg.com) y el tamaño sin cargar todo a memoria.
+  const buf = await bajarImagenSegura(opciones.fetch || fetch, linea, {
+    hosts: ['pinimg.com'], maxBytes: maxMB * 1024 * 1024,
+  });
   const tamanoMB = buf.length / (1024 * 1024);
   if (tamanoMB > maxMB) throw new Error(`La imagen pesa ${tamanoMB.toFixed(1)} MB y el máximo es ${maxMB} MB, we.`);
   if (buf.length === 0) throw new Error('La imagen salió vacía, we.');
@@ -401,4 +493,5 @@ module.exports = {
   PLATAFORMAS, normalizarUrl, detectarPlataforma, esUrlVideo, esBusqueda, mimePorExtension, mimeAudioPorExtension,
   hayCupoDescarga, binYtDlp, versionYtDlp, descargarVideo, descargarAudio, descargarImagenPin, resolverEnlaceCorto,
   borrarDescarga, limpiarDescargasViejas,
+  HOSTS_IMAGEN, hostPermitido, fetchConTimeout, leerBufferConLimite, leerJsonConLimite, bajarImagenSegura,
 };

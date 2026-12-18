@@ -12,7 +12,7 @@
 // solo Baileys (sock.requestPairingCode).
 // ============================================
 
-// Quita +, espacios, guiones y paréntesis. Ej: "+52 656 592 0359" -> "526565920359"
+// Quita +, espacios, guiones y paréntesis. Ej: "+52 656 000 0000" -> "526560000000"
 function normalizarTelefono(numero) {
   if (numero == null) return '';
   return String(numero).replace(/[+\s\-().]/g, '');

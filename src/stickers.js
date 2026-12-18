@@ -290,7 +290,7 @@ async function convertirSticker({ buffer, tipo, mimetype, conSonido = false } = 
   const timeoutMs = num(opciones.timeoutMs, num(config.STICKER_TIMEOUT_MS, 60000));
   const ejecutar = opciones.ejecutor || correrFfmpeg;
 
-  if (!buffer || !buffer.length) throw new Error('La foto o video llegó vacío, we. Mándalo de nuevo.');
+  if (!Buffer.isBuffer(buffer) || !buffer.length) throw new Error('La foto o video llegó vacío, we. Mándalo de nuevo.');
   if (buffer.length > maxMB * 1024 * 1024) {
     throw new Error(`Eso pesa ${(buffer.length / (1024 * 1024)).toFixed(1)} MB y el máximo para sticker es ${maxMB} MB, we.`);
   }

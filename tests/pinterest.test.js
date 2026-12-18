@@ -75,3 +75,8 @@ test('buscarPinterest: sin red', async () => {
 test('buscarPinterest: consulta vacía', async () => {
   await assert.rejects(p.buscarPinterest('   ', 7, { fetch: fetchFalso(apiOk) }), /Pásame qué buscar/);
 });
+
+test('urlFotoPin: rechaza fotos que no son de pinimg.com', () => {
+  assert.equal(p.urlFotoPin({ images: { orig: { url: 'http://localhost:8080/a.jpg' } } }), null);
+  assert.equal(p.urlFotoPin({ images: { orig: { url: 'https://pinimg.com.evil.com/a.jpg' } } }), null);
+});

@@ -19,7 +19,7 @@ const os = require('node:os');
 const path = require('node:path');
 const config = require('../config');
 const { load, save } = require('./store');
-const { mimePorExtension } = require('./descargas');
+const { mimePorExtension, hostPermitido, fetchConTimeout, leerJsonConLimite, bajarImagenSegura } = require('./descargas');
 
 const ARCHIVO = 'waifus-clasificados.json';
 const PREFIJO_TMP = 'pochetinxd-dl-';
@@ -38,6 +38,9 @@ function validarRegistro(r) {
   const url = typeof r.imagen_url === 'string' ? r.imagen_url.trim() : '';
   if (!GENEROS.has(genero)) return null;
   if (!/^https?:\/\/\S+\.(jpg|jpeg|png|webp|gif)(\?\S*)?$/i.test(url)) return null;
+  // Solo imágenes de nekos.best (de ahí salen las clasificadas):
+  // un JSON alterado no puede apuntar a localhost ni a otro host.
+  if (!hostPermitido(url, ['nekos.best'])) return null;
   return {
     genero,
     imagen_url: url,
@@ -57,9 +60,10 @@ async function descargarClasificados(opciones = {}) {
   const url = config.CLASIFICADOS_URL || URL_DEFAULT;
   let json;
   try {
-    const res = await fetchImpl(url);
+    const res = await fetchConTimeout(fetchImpl, url);
     if (!res || !res.ok) throw new Error(`el servidor respondió ${res ? res.status : 'nada'}`);
-    json = await res.json();
+    // El JSON de clasificados son KBs: 2 MB de tope sobra.
+    json = await leerJsonConLimite(res, 2 * 1024 * 1024);
   } catch (err) {
     throw new Error(`no pude bajar los clasificados: ${err.message}`);
   }
@@ -87,9 +91,9 @@ async function imagenClasificadaAlAzar(opciones = {}) {
   const r = registros[Math.floor(Math.random() * registros.length)];
   const fetchImpl = opciones.fetch || fetch;
   const maxMB = num(opciones.maxMB, num(config.DESCARGA_MAX_MB, 100));
-  const res = await fetchImpl(r.imagen_url);
-  if (!res || !res.ok) throw new Error('no se pudo bajar la imagen clasificada');
-  const buf = Buffer.from(await res.arrayBuffer());
+  const buf = await bajarImagenSegura(fetchImpl, r.imagen_url, {
+    hosts: ['nekos.best'], maxBytes: maxMB * 1024 * 1024,
+  }).catch(() => { throw new Error('no se pudo bajar la imagen clasificada'); });
   const tamanoMB = buf.length / (1024 * 1024);
   if (tamanoMB > maxMB) throw new Error('la imagen pesa más del máximo');
   if (buf.length === 0) throw new Error('la imagen salió vacía');

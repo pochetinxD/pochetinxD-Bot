@@ -6,7 +6,10 @@
     "pino": "^9.3.2",
     "qrcode-terminal": "^0.12.0"
   },
-  "description": "Bot propio de WhatsApp con Baileys: antispam, comandos de grupo, economía y gacha locales, sin APIs externas",
+  "description": "Bot propio de WhatsApp con Baileys: antispam, comandos de grupo, econom\u00eda y gacha locales, descargas con yt-dlp y stickers con ffmpeg (sin APIs de pago ni llaves)",
+  "engines": {
+    "node": ">=20"
+  },
   "license": "MIT",
   "main": "index.js",
   "name": "pochetinxd-bot",
@@ -17,5 +20,5 @@
     "test": "node --test tests/store.test.js tests/antispam.test.js tests/group.test.js tests/commands.test.js tests/pairing.test.js tests/identidad.test.js tests/descargas.test.js tests/seguridad.test.js tests/respaldo.test.js tests/pinterest.test.js tests/waifus_api.test.js tests/clasificados.test.js tests/bienvenida.test.js tests/muteados.test.js tests/stickers.test.js tests/ajustes.test.js"
   },
   "type": "commonjs",
-  "version": "1.3.1"
+  "version": "1.3.2"
 }
