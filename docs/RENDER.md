@@ -56,6 +56,9 @@ así que no configuras casi nada a mano:
 4. **Apply / Create.** Empieza el primer build: `npm ci` + bajar yt-dlp y
    ffmpeg a `./bin`. Tarda unos minutos; el log dice en qué va. Si una
    descarga truena, el build falla con mensaje claro a propósito.
+   Ojo: yt-dlp va como zipapp de Python si el build trae python3
+   (el binario standalone respondía en el build pero no ya corriendo
+   en Render); el log del build dice qué camino tomó.
 
 > ¿Manual en vez de Blueprint? New > Web Service > el repo, runtime Node,
 > plan Free, build command `bash scripts/instalar-render.sh`, start command

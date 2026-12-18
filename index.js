@@ -38,7 +38,10 @@ const { flushAll } = require('./src/store');
 const { borrarDescarga, mimePorExtension, binYtDlp, versionYtDlp, limpiarDescargasViejas } = require('./src/descargas');
 const { binFfmpeg, versionFfmpeg } = require('./src/stickers');
 const { descargarClasificados } = require('./src/clasificados');
-const { pairingHabilitado, telefonoPairing, pedirCodigo } = require('./src/pairing');
+const {
+  pairingHabilitado, telefonoPairing, pedirCodigo,
+  esErrorRateLimit, esperaSinSesionMs, formatearEspera, crearFrenoPairing,
+} = require('./src/pairing');
 const { programarRespaldoAuto } = require('./src/respaldo');
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'silent' }); // LOG_LEVEL=warn en .env para diagnosticar
@@ -51,6 +54,15 @@ const logger = pino({ level: process.env.LOG_LEVEL || 'silent' }); // LOG_LEVEL=
 let intentosRecon = 0;
 let temporizadorRecon = null;
 let sockActual = null;
+// Freno anti-rate-limit de vinculación (ver src/pairing.js): anota
+// el castigo de WhatsApp en data/ para que un relanzamiento del
+// proceso en la misma instancia no vuelva a pedir código de inmediato.
+const frenoPairing = crearFrenoPairing({ config });
+// true mientras no haya sesión vinculada y el login sea por código:
+// en ese estado cada reconexión pide otro código, así que se espera
+// largo y NUNCA se sale del proceso (salir solo hace que el host lo
+// relance pidiendo otro código y perpetuando el rate-overlimit).
+let esperandoVinculacion = false;
 
 function retrasoRecon(intento) {
   const base = config.RECONNECT_BASE_MS || config.RECONNECT_DELAY_MS || 5000;
@@ -62,6 +74,30 @@ function retrasoRecon(intento) {
 // al tope. Devuelve true si programó un reintento.
 function agendarReconexion(motivo) {
   if (temporizadorRecon) return true; // ya hay uno en camino, no duplicar
+  if (esperandoVinculacion) {
+    // Sin sesión vinculada: quedarse esperando dentro del proceso.
+    // La espera es la mayor entre el backoff largo sin sesión y lo
+    // que falte del castigo por rate-overlimit, para no pedir otro
+    // código antes de tiempo. Sin tope de intentos y sin exit: el
+    // ciclo salida-relanzamiento era justo lo que quemaba códigos.
+    const espera = Math.max(
+      esperaSinSesionMs(intentosRecon, config),
+      frenoPairing.esperaRestanteMs(),
+    );
+    intentosRecon += 1;
+    console.log(`⏳ Sin sesión vinculada (${motivo}): espero ${formatearEspera(espera)} antes de volver a pedir código (intento ${intentosRecon}). No reinicies el servicio, eso solo quema otro código.`);
+    temporizadorRecon = setTimeout(() => {
+      temporizadorRecon = null;
+      conectar().catch((err) => {
+        console.error('💥 Falló la reconexión:', err.message);
+        agendarReconexion('error al reconectar');
+      });
+    }, espera);
+    // Sin unref a propósito: este temporizador es lo que mantiene
+    // vivo el proceso mientras espera (en Render además está el
+    // health check, pero en local sin puerto no habría nada más).
+    return true;
+  }
   if (intentosRecon >= (config.RECONNECT_MAX_ATTEMPTS || 10)) {
     console.log(`🛑 Ya intenté reconectar ${intentosRecon} veces (${motivo}). Me rindo: salgo con error para que iniciar.bat o pm2 me relance.`);
     try { flushAll(); } catch { /* mejor esfuerzo */ }
@@ -154,6 +190,17 @@ async function conectar() {
   // websocket todavía no abre.
   let codigoPedido = false;
   const usarPairing = pairingHabilitado(config) && !state.creds.registered;
+  // Estado global para agendarReconexion: sin sesión + login por
+  // código = esperas largas y nada de salir del proceso.
+  esperandoVinculacion = usarPairing;
+  // Cierra este socket para esperar el castigo dentro del proceso:
+  // el cierre cae en el handler de abajo y agenda la reconexión
+  // larga. El error lleva statusCode 429 para que el log se entienda.
+  const cerrarParaEsperar = () => {
+    const err = new Error('espera por rate-overlimit de vinculación');
+    err.output = { statusCode: 429 };
+    try { sock.end(err); } catch { /* mejor esfuerzo */ }
+  };
 
   sock.ev.on('connection.update', (update) => {
     const { connection, lastDisconnect, qr } = update;
@@ -162,8 +209,17 @@ async function conectar() {
       if (usarPairing && !codigoPedido) {
         codigoPedido = true;
         const telefono = telefonoPairing(config);
+        const frenoMs = frenoPairing.esperaRestanteMs();
         if (!telefono) {
           console.log('⚠️ USE_PAIRING_CODE=true pero no hay número válido (PAIRING_PHONE u OWNER_NUMBER). Uso QR.');
+          qrcode.generate(qr, { small: true });
+        } else if (frenoMs > 0) {
+          // Castigo por rate-overlimit todavía activo (p. ej. el
+          // proceso se relanzó en la misma instancia): no pedir
+          // código ni imprimir QR en bucle. Se cierra el socket y
+          // la reconexión espera lo que falte del castigo.
+          console.log(`⏳ WhatsApp nos tiene en rate-overlimit: faltan ${formatearEspera(frenoMs)} para poder pedir otro código. Espero sin pedir nada; no reinicies el servicio.`);
+          cerrarParaEsperar();
         } else {
           pedirCodigo(sock, telefono).then((codigo) => {
             const telLog = `${telefono.slice(0, 4)}****${telefono.slice(-2)}`;
@@ -171,6 +227,16 @@ async function conectar() {
             console.log('   WhatsApp > Dispositivos vinculados > Vincular un dispositivo > Vincular con número de teléfono');
             console.log('   Tienes ~1 minuto. NO cierres el bot hasta que diga "Conectado".\n');
           }).catch((err) => {
+            if (esErrorRateLimit(err)) {
+              // Pedir más códigos dentro del castigo lo perpetúa:
+              // se anota la espera larga, sin QR de respaldo (en
+              // logs de host sale deformado y no se escanea) y se
+              // cierra el socket para esperar dentro del proceso.
+              const espera = frenoPairing.registrarRateLimit();
+              console.error(`⚠️ WhatsApp marcó rate-overlimit al pedir el código. Espero ${formatearEspera(espera)} antes de volver a pedirlo; no reinicies el servicio, eso quema otro código y alarga el límite.`);
+              cerrarParaEsperar();
+              return;
+            }
             console.error('⚠️ No pude pedir el código:', err.message, '— uso QR.');
             qrcode.generate(qr, { small: true });
           });
@@ -183,8 +249,11 @@ async function conectar() {
     }
 
     if (connection === 'open') {
-      // Conexión buena: el contador de reintentos vuelve a cero.
+      // Conexión buena: el contador de reintentos vuelve a cero,
+      // ya hay sesión y el castigo por rate-overlimit se limpia.
       intentosRecon = 0;
+      esperandoVinculacion = false;
+      frenoPairing.limpiar();
       if (temporizadorRecon) { clearTimeout(temporizadorRecon); temporizadorRecon = null; }
       console.log('✅ Conectado a WhatsApp. El bot ya está vivo.');
       // Respaldo automático de datos a su propio chat (para hosts
@@ -195,15 +264,28 @@ async function conectar() {
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
       console.log(`❌ Conexión cerrada (código ${code}).`);
+      // Si el emparejamiento ya terminó (registered=true) aunque la
+      // conexión aún no abra, ya no estamos esperando vinculación:
+      // el 515 de reinicio post-vinculación reconecta corto, como
+      // siempre. Solo lo no vinculado espera largo.
+      const yaRegistrado = !!(state.creds.registered
+        || (sock.authState && sock.authState.creds && sock.authState.creds.registered));
+      esperandoVinculacion = usarPairing && !yaRegistrado;
 
       // Cierres que EXIGEN volver a autenticar: no reintentar,
       // reintentar solo pelearía con la sesión o entraría en bucle.
       if (code === DisconnectReason.loggedOut) {
         console.log('🔑 Sesión cerrada. Borra la carpeta ./auth_info y vuelve a conectar (QR o código, según USE_PAIRING_CODE).');
+        // Sin sesión vinculada no se sale del proceso: salir haría
+        // que el host relance pidiendo otro código. Se espera largo
+        // y se reintenta (en host efímero auth_info se borra solo
+        // en el siguiente despliegue).
+        if (esperandoVinculacion) agendarReconexion('loggedOut sin sesión');
         return;
       }
       if (code === DisconnectReason.badSession) {
         console.log('🔑 Sesión inválida (badSession). Borra ./auth_info y conecta de nuevo (QR o código).');
+        if (esperandoVinculacion) agendarReconexion('badSession sin sesión');
         return;
       }
       if (code === DisconnectReason.connectionReplaced) {

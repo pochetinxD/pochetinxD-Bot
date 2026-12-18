@@ -197,6 +197,22 @@ module.exports = {
   USE_PAIRING_CODE: process.env.USE_PAIRING_CODE !== 'false' && process.env.PAIRING_CODE !== 'false',
   // Número al que va el código. Si está vacío, usa OWNER_NUMBER.
   PAIRING_PHONE: (process.env.PAIRING_PHONE || '').trim(),
+  // ---- Freno anti-rate-limit de vinculación ----
+  // WhatsApp limita cuántos códigos se piden en poco rato y responde
+  // "rate-overlimit"; pedir más dentro del castigo lo perpetúa. Tras
+  // un rate-overlimit el bot espera PAIRING_RATE_LIMIT_BASE_MS
+  // (30 min) antes de volver a pedir, duplicando en cada castigo
+  // seguido hasta PAIRING_RATE_LIMIT_MAX_MS (4 h). Sin sesión
+  // vinculada, cada reconexión pide otro código, así que también se
+  // espacia: PAIRING_RETRY_BASE_MS (5 min) duplicando hasta
+  // PAIRING_RETRY_MAX_MS (1 h), sin salir del proceso. El castigo se
+  // anota en PAIRING_RATE_LIMIT_FILE para que un relanzamiento en la
+  // misma instancia no lo reinicie a cero.
+  PAIRING_RATE_LIMIT_BASE_MS: parseInt(process.env.PAIRING_RATE_LIMIT_BASE_MS || String(30 * 60 * 1000), 10),
+  PAIRING_RATE_LIMIT_MAX_MS: parseInt(process.env.PAIRING_RATE_LIMIT_MAX_MS || String(4 * 60 * 60 * 1000), 10),
+  PAIRING_RETRY_BASE_MS: parseInt(process.env.PAIRING_RETRY_BASE_MS || String(5 * 60 * 1000), 10),
+  PAIRING_RETRY_MAX_MS: parseInt(process.env.PAIRING_RETRY_MAX_MS || String(60 * 60 * 1000), 10),
+  PAIRING_RATE_LIMIT_FILE: (process.env.PAIRING_RATE_LIMIT_FILE || '').trim(),
   // Tiempo base entre reintentos de reconexión (ms). Se duplica en
   // cada intento (exponential backoff) hasta RECONNECT_MAX_MS.
   RECONNECT_DELAY_MS: parseInt(process.env.RECONNECT_DELAY_MS || '5000', 10),
