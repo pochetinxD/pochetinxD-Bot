@@ -1,6 +1,14 @@
 # ============================================
-# render.yaml — Blueprint de Render (free)
+# render.yaml — Blueprint de Render (free, Docker)
 # pochetinxD-Bot como servicio web gratuito.
+#
+# Runtime Docker: la imagen (Dockerfile) ya trae
+# Node + python3 + ffmpeg + yt-dlp, con YT_DLP_BIN y
+# FFMPEG_BIN fijados en el ENV del Dockerfile. NO
+# pongas esas variables aquí ni en el dashboard: las
+# del dashboard/blueprint pisan el ENV de la imagen
+# y rutas tipo ./bin/* no existen en Docker, así que
+# !dl/!play/!s quedarían rotos.
 #
 # En Render: New > Blueprint > este repo. Render lee
 # este archivo y crea el servicio solo. Las variables
@@ -10,8 +18,8 @@
 # ============================================
 services:
   - type: web
-    name: pochetinxd-bot
-    runtime: node
+    name: pochetinxd-bot-docker
+    runtime: docker
     plan: free
     region: oregon
     # Cada push a main redespliega solo. OJO: redesplegar
@@ -20,16 +28,11 @@ services:
     # Si eso te caga, apaga el auto-deploy en el dashboard
     # (Settings > Build & Deploy > Auto-Deploy: Off).
     autoDeployTrigger: commit
-    buildCommand: bash scripts/instalar-render.sh
-    startCommand: node index.js
-    # El bot responde "ok" en cualquier ruta (ver index.js);
-    # usa el PORT que inyecta Render, no hay que ponerlo.
+    # Sin buildCommand/startCommand: manda el Dockerfile
+    # (CMD node index.js). El bot responde "ok" en
+    # cualquier ruta y usa el PORT que inyecta Render.
     healthCheckPath: /health
     envVars:
-      # Node fijo: engines ">=20" sin tope haría que Render
-      # agarrara siempre el Node más nuevo que salga.
-      - key: NODE_VERSION
-        value: "24.24.0"
       # Login con código de emparejamiento (sin QR): el código
       # sale en los Logs del dashboard al primer arranque.
       - key: USE_PAIRING_CODE
@@ -42,11 +45,6 @@ services:
       # mismo del dueño, puedes dejarlo vacío en el dashboard.
       - key: PAIRING_PHONE
         sync: false
-      # Binarios que baja el build a ./bin (ver el script).
-      - key: YT_DLP_BIN
-        value: ./bin/yt-dlp
-      - key: FFMPEG_BIN
-        value: ./bin/ffmpeg
       # Límites bajados a propósito para el free: 512 MB de
       # RAM y ~5 GB/mes de ancho de banda. Un !dl de 100 MB
       # se come el 2% del mes de un jalón.

@@ -56,6 +56,10 @@ module.exports = {
   // WhatsApp solo acepta ~16 MB como video directo; si pesa
   // más, se manda como documento.
   VIDEO_MAX_MB_COMO_VIDEO: 16,
+  // Igual con el audio de !play: WhatsApp solo acepta ~16 MB
+  // como audio directo; un mix más pesado va como documento
+  // para que sí llegue en vez de tronar al enviarlo.
+  AUDIO_MAX_MB_COMO_AUDIO: 16,
 
   // ---- Stickers (!s y !sa, con ffmpeg) ----
   // !s convierte foto/video en sticker; !sa además conserva el

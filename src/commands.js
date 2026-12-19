@@ -315,12 +315,18 @@ async function procesarComando(texto, ctx = {}) {
       const titulo = audio.consulta
         ? `🎵 "${audio.consulta}" de YouTube (${audio.tamanoMB.toFixed(1)} MB)`
         : `🎵 Audio de ${plataforma.nombre} (${audio.tamanoMB.toFixed(1)} MB)`;
-      // m4a se manda como audio (suena en el chat); otro formato
-      // va como documento (index.js lo manda y borra el temporal).
-      if (audio.extension === 'm4a') {
+      // m4a se manda como audio (suena en el chat) si cabe en
+      // los ~16 MB que WhatsApp acepta como audio directo; un
+      // mix más pesado u otro formato va como documento
+      // (index.js lo manda y borra el temporal).
+      const limiteAudio = Number(config.AUDIO_MAX_MB_COMO_AUDIO) || 16;
+      if (audio.extension === 'm4a' && audio.tamanoMB <= limiteAudio) {
         return { audio: audio.ruta, mimetype: audio.mimetype, text: titulo };
       }
-      return { document: audio.ruta, text: `${titulo}\nViene en formato .${audio.extension}, así que va como archivo.` };
+      const motivoAudio = audio.extension !== 'm4a'
+        ? `Viene en formato .${audio.extension}, así que va como archivo.`
+        : `Pesa más de ${limiteAudio} MB, así que va como archivo para que WhatsApp sí lo deje pasar.`;
+      return { document: audio.ruta, text: `${titulo}\n${motivoAudio}` };
     }
 
     // ---- Stickers (!s y !sa, con ffmpeg) ----

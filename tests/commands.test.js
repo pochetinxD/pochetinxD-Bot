@@ -97,6 +97,17 @@ describe('comandos (nombres y respuestas básicas)', () => {
     assert.equal(r.document, undefined, 'm4a de !play va como audio, no documento');
   });
 
+  it('!play con audio pesado lo manda como documento, no como audio', async (t) => {
+    const descargas = require('../src/descargas');
+    t.mock.method(descargas, 'descargarAudio', async (entrada) => (
+      { ruta: '/tmp/mix.m4a', tamanoMB: 40, extension: 'm4a', mimetype: 'audio/mp4', consulta: entrada }
+    ));
+    const r = await procesarComando('!play mix larguísimo', {});
+    assert.equal(r.audio, undefined, 'audio >16 MB no debe ir como audio directo');
+    assert.equal(r.document, '/tmp/mix.m4a');
+    assert.ok(r.text.includes('como archivo'), 'debería explicar que va como archivo');
+  });
+
   it('!info no muestra el número completo del dueño', async () => {
     const info = await procesarComando('!info', {});
     assert.ok(!info.includes(config.OWNER_NUMBER), 'el número del dueño no debe salir completo');
