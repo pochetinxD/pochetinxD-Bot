@@ -288,7 +288,7 @@ async function procesarComando(texto, ctx = {}) {
       const motivo = video.extension !== 'mp4'
         ? `Viene en formato .${video.extension}, así que va como archivo.`
         : `Pesa más de ${limiteVideo} MB, así que va como archivo.`;
-      return { document: video.ruta, text: `${titulo}\n${motivo}` };
+      return { document: video.ruta, mimetype: video.mimetype, text: `${titulo}\n${motivo}` };
     }
     case 'play': {
       if (!config.DESCARGAS_ENABLED) return 'Las descargas están apagadas por el momento, we.';
@@ -326,7 +326,11 @@ async function procesarComando(texto, ctx = {}) {
       const motivoAudio = audio.extension !== 'm4a'
         ? `Viene en formato .${audio.extension}, así que va como archivo.`
         : `Pesa más de ${limiteAudio} MB, así que va como archivo para que WhatsApp sí lo deje pasar.`;
-      return { document: audio.ruta, text: `${titulo}\n${motivoAudio}` };
+      // El mimetype de AUDIO viaja explícito también como
+      // documento: si index.js lo dedujera de la extensión, un
+      // .webm/.mp4 saldría como video/* y WhatsApp lo marcaría
+      // como video aunque el contenido sea puro audio.
+      return { document: audio.ruta, mimetype: audio.mimetype, text: `${titulo}\n${motivoAudio}` };
     }
 
     // ---- Stickers (!s y !sa, con ffmpeg) ----

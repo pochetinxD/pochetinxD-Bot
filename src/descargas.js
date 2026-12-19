@@ -199,8 +199,10 @@ async function bajarImagenSegura(fetchImpl, url, { hosts = HOSTS_IMAGEN, maxByte
 function mimeAudioPorExtension(ruta) {
   const ext = (path.extname(ruta || '').slice(1) || 'm4a').toLowerCase();
   return {
-    m4a: 'audio/mp4', mp3: 'audio/mpeg', webm: 'audio/webm',
+    m4a: 'audio/mp4', mp4: 'audio/mp4', m4v: 'audio/mp4',
+    mp3: 'audio/mpeg', webm: 'audio/webm', aac: 'audio/aac',
     opus: 'audio/ogg', ogg: 'audio/ogg', wav: 'audio/wav',
+    flac: 'audio/flac',
   }[ext] || 'audio/mp4';
 }
 
@@ -334,6 +336,38 @@ function archivosDescargados(dir) {
     .map((e) => path.join(dir, e.name));
 }
 
+// Borra lo que haya dejado un intento fallido antes de reintentar
+// en la misma carpeta: sin esto, un combinado residual de la
+// extracción (audio.mp4) podía ganarle al audio ya extraído
+// (audio.m4a) al elegir "el archivo más grande" y !play terminaba
+// mandando video.
+function limpiarIntento(dir) {
+  for (const ruta of archivosDescargados(dir)) {
+    try { fs.rmSync(ruta, { force: true }); } catch { /* mejor esfuerzo */ }
+  }
+}
+
+// Elige el archivo final. En video, el más grande. En audio se
+// prefiere extensión inequívoca de audio (m4a/mp3/opus...) sobre
+// contenedores ambiguos (webm/mp4, que WhatsApp marca como video
+// si el mimetype sale de la extensión); y en modo extracción solo
+// vale el .m4a que produce ffmpeg: si solo quedó el combinado,
+// devuelve null para fallar claro en vez de mandar el video.
+function elegirArchivo(archivos, { esAudio, modo }) {
+  const ext = (ruta) => path.extname(ruta).slice(1).toLowerCase();
+  const porTamano = (a, b) => fs.statSync(b).size - fs.statSync(a).size;
+  if (!esAudio) return [...archivos].sort(porTamano)[0] || null;
+  if (modo === 'extraer' || modo === 'extraer-ligero') {
+    return archivos.filter((r) => ext(r) === 'm4a').sort(porTamano)[0] || null;
+  }
+  const prioridad = { m4a: 0, mp3: 1, opus: 2, ogg: 3, aac: 4, wav: 5, flac: 6, webm: 7, mp4: 8, m4v: 9 };
+  return [...archivos].sort((a, b) => {
+    const pa = prioridad[ext(a)] ?? 10;
+    const pb = prioridad[ext(b)] ?? 10;
+    return pa - pb || porTamano(a, b);
+  })[0] || null;
+}
+
 // Resuelve links cortos (pin.it) siguiendo redirecciones, para
 // que yt-dlp reciba el link directo del pin. Si falla, devuelve
 // el link tal cual. `fetchImpl` es solo para pruebas.
@@ -459,25 +493,34 @@ async function descargarVideo(url, opciones = {}) {
         // Corta la descarga si pasa del máximo (antes se bajaba todo y
         // recién después se revisaba el tamaño).
         '--max-filesize', `${maxMB}M`,
-        // Audio: solo el mejor stream de audio (m4a en YouTube casi
-        // siempre); sin conversión. Video: el
-        // mejor mp4 hasta la altura máxima.
-        // Audio con tope de bitrate: bestaudio a secas agarra el
-        // stream más pesado (opus/m4a de 160-256 kbps) y en rolas
-        // o mixes largos eso pasa de AUDIO_MAX_MB y --max-filesize
-        // mata la descarga siempre. 160 kbps sobra para WhatsApp.
-        // 'ligero' es el reintento tras chocar con el límite.
-        '-f', extraerAudio ? `best[height<=${ligero ? 360 : alto}]/best`
-          : esAudio && ligero ? 'bestaudio[abr<=64]/worstaudio'
-            : esAudio ? 'bestaudio[ext=m4a][abr<=160]/bestaudio[ext=webm][abr<=160]/bestaudio[abr<=160]/bestaudio[ext=m4a]/bestaudio'
-              : `best[ext=mp4][height<=${alto}]/best[height<=${alto}]/best`,
+        // !play descarga PURO AUDIO: el selector solo-audio lleva
+        // tope de bitrate (m4a <=160 para que suene directo en
+        // WhatsApp, cualquier otro <=128) y como último recurso
+        // worstaudio, el solo-audio más ligero que exista. Nunca
+        // cae a bestaudio a secas (160-256 kbps: en mixes largos
+        // pega al límite de tamaño innecesariamente) ni a un
+        // stream con video si hay solo-audio. 'ligero' baja el
+        // tope a 64 kbps tras chocar con --max-filesize.
+        // La extracción (sin stream solo-audio en la plataforma)
+        // es el ÚLTIMO recurso y baja el combinado MÁS LIGERO
+        // (worst <=360p, no el mejor hasta 720p): el video solo
+        // se usa para sacarle el audio con ffmpeg y bajarlo
+        // pesado solo sirve para pegar al límite.
+        '-f', extraerAudio && ligero ? 'worst[vcodec!=none][acodec!=none]/worst'
+          : extraerAudio ? 'worst[height<=360][vcodec!=none][acodec!=none]/worst[vcodec!=none][acodec!=none]/worst'
+            : esAudio && ligero ? 'bestaudio[ext=m4a][abr<=64]/bestaudio[abr<=64]/worstaudio'
+              : esAudio ? 'bestaudio[ext=m4a][abr<=160]/bestaudio[abr<=128]/worstaudio'
+                : `best[ext=mp4][height<=${alto}]/best[height<=${alto}]/best`,
         '-o', path.join(dirTmp, esAudio ? 'audio.%(ext)s' : 'video.%(ext)s'),
       ];
       if (extraerAudio) {
         // binFfmpeg de stickers.js: misma resolución de ruta
         // (raíz del bot, bin/ o PATH). require tardío para no
         // acoplar módulos al cargar.
+        // Salida m4a con bitrate acotado (128k, 64k en ligero):
+        // el audio extraído tampoco debe pegar al límite.
         args.push('-x', '--audio-format', 'm4a',
+          '--audio-quality', ligero ? '64K' : '128K',
           '--ffmpeg-location', require('./stickers').binFfmpeg());
       }
       // Cookies opcionales para TikTok/IG/FB que piden login.
@@ -487,17 +530,27 @@ async function descargarVideo(url, opciones = {}) {
       args.push('--', urlYtDlp);
       return args;
     };
-    // Intentos de !play: normal -> extraer (sin stream solo-audio)
-    // -> ligero (chocó con --max-filesize: bitrate bajo). Cada
-    // reintento solo si el error anterior lo justifica.
+    // Orden de intentos de !play (puro audio primero, combinado
+    // solo como último recurso):
+    //   normal (solo-audio <=160/128) --sin formato--> extraer
+    //   (combinado más ligero + ffmpeg) ; cualquiera de los dos
+    //   --choca con --max-filesize--> su versión ligera (64 kbps
+    //   o combinado worst absoluto). Si ni ligero cabe, error
+    //   claro sugiriendo !mp4 en vez de seguir bajando video.
+    const errorAudioNoCabe = () => new Error(
+      `Ni el audio más ligero cabe en ${maxMB} MB, we. Es muy largo: prueba con !mp4 o con otro link.`);
+    const esPesado = (texto) => /max-filesize|larger than/i.test(texto || '');
     let salida;
     let modo = 'normal';
+    let primerIntento = true;
     for (;;) {
+      if (!primerIntento) limpiarIntento(dirTmp);
+      primerIntento = false;
       try { salida = await ejecutar(construirArgs(modo), timeoutMs); break; }
       catch (err) {
         const crudo = `${(err && err.stderr) || ''}\n${(err && err.stdout) || ''}\n${(err && err.message) || ''}`;
         const sinFormato = /requested format is not available|format is not available|no video formats/i.test(crudo);
-        const muyPesado = /max-filesize|larger than/i.test(crudo);
+        const muyPesado = esPesado(crudo);
         if (esAudio && !(err && (err.killed || err.signal)) && modo === 'normal' && sinFormato) {
           modo = 'extraer'; continue;
         }
@@ -505,6 +558,7 @@ async function descargarVideo(url, opciones = {}) {
           && (modo === 'normal' || modo === 'extraer')) {
           modo = modo === 'normal' ? 'ligero' : 'extraer-ligero'; continue;
         }
+        if (esAudio && muyPesado) throw errorAudioNoCabe();
         const img = await intentarImagenPin();
         if (img) return img;
         throw new Error(traducirError(err, { timeoutMs, maxMB, esAudio }));
@@ -516,8 +570,14 @@ async function descargarVideo(url, opciones = {}) {
       && (modo === 'normal' || modo === 'extraer')
       && /max-filesize|larger than/i.test(`${(salida && salida.stdout) || ''}\n${(salida && salida.stderr) || ''}`)) {
       try {
-        salida = await ejecutar(construirArgs(modo === 'normal' ? 'ligero' : 'extraer-ligero'), timeoutMs);
-      } catch (err) { throw new Error(traducirError(err, { timeoutMs, maxMB, esAudio })); }
+        limpiarIntento(dirTmp);
+        modo = modo === 'normal' ? 'ligero' : 'extraer-ligero';
+        salida = await ejecutar(construirArgs(modo), timeoutMs);
+      } catch (err) {
+        const crudo = `${(err && err.stderr) || ''}\n${(err && err.stdout) || ''}\n${(err && err.message) || ''}`;
+        if (esPesado(crudo)) throw errorAudioNoCabe();
+        throw new Error(traducirError(err, { timeoutMs, maxMB, esAudio }));
+      }
     }
     const archivos = archivosDescargados(dirTmp);
     if (!archivos.length) {
@@ -526,17 +586,39 @@ async function descargarVideo(url, opciones = {}) {
       // --max-filesize puede terminar con código 0 y sin archivo:
       // no es "link privado", es que el video pesa más del máximo.
       const salidaTexto = `${(salida && salida.stdout) || ''}\n${(salida && salida.stderr) || ''}`.toLowerCase();
-      if (salidaTexto.includes('max-filesize')) throw new Error(`El ${que} pesa más del máximo permitido (${maxMB} MB), we.`);
+      if (salidaTexto.includes('max-filesize')) {
+        if (esAudio) throw errorAudioNoCabe();
+        throw new Error(`El ${que} pesa más del máximo permitido (${maxMB} MB), we.`);
+      }
       if (consulta) throw new Error('No encontré nada con esa búsqueda, we. Prueba con otras palabras.');
       throw new Error(`No se pudo bajar el ${que}, we. El link a lo mejor es privado o la plataforma lo bloqueó.`);
     }
-    // Si quedó más de un archivo, nos quedamos con el más grande.
-    archivos.sort((a, b) => fs.statSync(b).size - fs.statSync(a).size);
-    const ruta = archivos[0];
+    // En audio no se elige "el más grande" a secas: un combinado
+    // residual pesaría más que el audio extraído y !play mandaría
+    // video. elegirArchivo prefiere audio inequívoco y en modo
+    // extracción exige el .m4a de ffmpeg.
+    let ruta = elegirArchivo(archivos, { esAudio, modo });
+    if (!ruta) {
+      throw new Error('No pude extraer el audio de ese link, we. Prueba con !mp4 o con otro link.');
+    }
+    // Un stream solo-audio puede venir en contenedor .mp4/.m4v:
+    // con esa extensión WhatsApp lo marca como video aunque el
+    // contenido sea puro audio. Se renombra a .m4a (mismo
+    // contenedor) para que nombre y mimetype digan audio.
+    if (esAudio && ['mp4', 'm4v'].includes(path.extname(ruta).slice(1).toLowerCase())) {
+      const rutaM4a = ruta.replace(/\.[^.]+$/, '.m4a');
+      if (!fs.existsSync(rutaM4a)) {
+        fs.renameSync(ruta, rutaM4a);
+        ruta = rutaM4a;
+      }
+    }
     const bytes = fs.statSync(ruta).size;
     if (bytes === 0) throw new Error('La descarga salió vacía, we. Intenta otra vez.');
     const tamanoMB = bytes / (1024 * 1024);
-    if (tamanoMB > maxMB) throw new Error(`El ${que} pesa ${tamanoMB.toFixed(1)} MB y el máximo es ${maxMB} MB, we.`);
+    if (tamanoMB > maxMB) {
+      if (esAudio) throw errorAudioNoCabe();
+      throw new Error(`El ${que} pesa ${tamanoMB.toFixed(1)} MB y el máximo es ${maxMB} MB, we.`);
+    }
     return {
       ruta, plataforma, tamanoMB,
       extension: (path.extname(ruta).slice(1) || (esAudio ? 'm4a' : 'mp4')).toLowerCase(),

@@ -125,6 +125,7 @@ test('descargarVideo acepta link sin esquema y manda la URL normalizada', async 
 
 test('mimeAudioPorExtension: m4a, mp3, webm, opus', () => {
   assert.equal(d.mimeAudioPorExtension('/tmp/x.m4a'), 'audio/mp4');
+  assert.equal(d.mimeAudioPorExtension('/tmp/x.mp4'), 'audio/mp4', 'en !play un .mp4 es contenedor de audio, no video');
   assert.equal(d.mimeAudioPorExtension('/tmp/x.mp3'), 'audio/mpeg');
   assert.equal(d.mimeAudioPorExtension('/tmp/x.webm'), 'audio/webm');
   assert.equal(d.mimeAudioPorExtension('/tmp/x.opus'), 'audio/ogg');
@@ -138,11 +139,18 @@ test('descargarAudio: formato bestaudio y límite 70 MB', async () => {
   });
   try {
     const iFormato = argsVistos.indexOf('-f');
-    assert.equal(argsVistos[iFormato + 1], 'bestaudio[ext=m4a][abr<=160]/bestaudio[ext=webm][abr<=160]/bestaudio[abr<=160]/bestaudio[ext=m4a]/bestaudio');
+    // Puro audio con tope de bitrate y worstaudio como último
+    // recurso: nunca bestaudio a secas (pesado) ni stream con video.
+    assert.equal(argsVistos[iFormato + 1], 'bestaudio[ext=m4a][abr<=160]/bestaudio[abr<=128]/worstaudio');
     const iMax = argsVistos.indexOf('--max-filesize');
     assert.equal(argsVistos[iMax + 1], '70M');
     const iOut = argsVistos.indexOf('-o');
     assert.ok(argsVistos[iOut + 1].includes('audio.%(ext)s'), 'la plantilla de salida debe ser de audio');
+    // El ejecutor falso deja video.mp4 (contenedor .mp4): en modo
+    // audio se renombra a .m4a para que WhatsApp no lo marque
+    // como video por la extensión.
+    assert.equal(r.extension, 'm4a');
+    assert.equal(path.basename(r.ruta), 'video.m4a');
     assert.equal(r.mimetype, 'audio/mp4');
   } finally { d.borrarDescarga(r.ruta); }
 });
@@ -177,11 +185,86 @@ test('descargarAudio sin stream solo-audio (TikTok): extrae audio del combinado'
   });
   try {
     assert.equal(llamadas.length, 2, 'debe reintentar extrayendo audio');
+    // Combinado solo como último recurso y el MÁS LIGERO (worst
+    // <=360p), no el mejor hasta 720p: bajar video pesado solo
+    // sirve para pegar al límite de tamaño.
+    assert.equal(llamadas[1][llamadas[1].indexOf('-f') + 1],
+      'worst[height<=360][vcodec!=none][acodec!=none]/worst[vcodec!=none][acodec!=none]/worst');
     assert.ok(llamadas[1].includes('-x'));
     assert.equal(llamadas[1][llamadas[1].indexOf('--audio-format') + 1], 'm4a');
+    assert.equal(llamadas[1][llamadas[1].indexOf('--audio-quality') + 1], '128K');
     assert.ok(llamadas[1].includes('--ffmpeg-location'));
     assert.equal(r.extension, 'm4a');
     assert.equal(r.mimetype, 'audio/mp4');
+  } finally { d.borrarDescarga(r.ruta); }
+});
+
+test('descargarAudio extracción: el combinado residual no le gana al m4a extraído', async (t) => {
+  silenciar(t);
+  let llamada = 0;
+  const r = await d.descargarAudio(URL_OK, {
+    ejecutor: async (args) => {
+      llamada++;
+      if (llamada === 1) {
+        const err = new Error('Command failed');
+        err.stderr = 'ERROR: Requested format is not available';
+        throw err;
+      }
+      // yt-dlp/ffmpeg deja el combinado grande y el audio extraído.
+      crear(args, 'audio.mp4', 8192);
+      crear(args, 'audio.m4a', 1024);
+      return ok();
+    },
+  });
+  try {
+    assert.equal(path.basename(r.ruta), 'audio.m4a', 'debe mandar el audio extraído, no el video combinado');
+    assert.equal(r.extension, 'm4a');
+    assert.equal(r.mimetype, 'audio/mp4');
+  } finally { d.borrarDescarga(r.ruta); }
+});
+
+test('descargarAudio extracción sin m4a: falla claro en vez de mandar el video', async (t) => {
+  silenciar(t);
+  let llamada = 0;
+  let dir;
+  await assert.rejects(
+    d.descargarAudio(URL_OK, {
+      ejecutor: async (args) => {
+        llamada++;
+        dir = dirDe(args);
+        if (llamada === 1) {
+          const err = new Error('Command failed');
+          err.stderr = 'ERROR: Requested format is not available';
+          throw err;
+        }
+        crear(args, 'audio.mp4', 8192); // solo quedó el combinado
+        return ok();
+      },
+    }),
+    /No pude extraer el audio/,
+  );
+  assert.equal(fs.existsSync(dir), false, 'el temporal con el video se borra');
+});
+
+test('descargarAudio reintento ligero: limpia el archivo del intento fallido', async (t) => {
+  silenciar(t);
+  let llamada = 0;
+  const r = await d.descargarAudio('https://www.youtube.com/watch?v=x', {
+    ejecutor: async (args) => {
+      llamada++;
+      if (llamada === 1) {
+        crear(args, 'audio.m4a', 8192); // residuo del intento que chocó
+        const err = new Error('Command failed');
+        err.stderr = 'ERROR: File is larger than max-filesize (70.0 MiB).';
+        throw err;
+      }
+      crear(args, 'audio.webm', 1024);
+      return ok();
+    },
+  });
+  try {
+    assert.equal(path.basename(r.ruta), 'audio.webm', 'no debe quedarse con el residuo del primer intento');
+    assert.equal(r.mimetype, 'audio/webm');
   } finally { d.borrarDescarga(r.ruta); }
 });
 
@@ -202,9 +285,56 @@ test('descargarAudio que choca con max-filesize: reintenta ligero (abr<=64)', as
   });
   try {
     assert.equal(llamadas.length, 2);
-    assert.equal(llamadas[1][llamadas[1].indexOf('-f') + 1], 'bestaudio[abr<=64]/worstaudio');
+    assert.equal(llamadas[1][llamadas[1].indexOf('-f') + 1], 'bestaudio[ext=m4a][abr<=64]/bestaudio[abr<=64]/worstaudio');
     assert.equal(r.extension, 'm4a');
   } finally { d.borrarDescarga(r.ruta); }
+});
+
+test('descargarAudio extracción que choca con max-filesize: combinado worst absoluto y 64K', async (t) => {
+  silenciar(t);
+  const llamadas = [];
+  const r = await d.descargarAudio(URL_OK, {
+    ejecutor: async (args) => {
+      llamadas.push(args);
+      if (llamadas.length === 1) {
+        const err = new Error('Command failed');
+        err.stderr = 'ERROR: Requested format is not available';
+        throw err;
+      }
+      if (llamadas.length === 2) {
+        const err = new Error('Command failed');
+        err.stderr = 'ERROR: File is larger than max-filesize (70.0 MiB).';
+        throw err;
+      }
+      crear(args, 'audio.m4a');
+      return ok();
+    },
+  });
+  try {
+    assert.equal(llamadas.length, 3);
+    assert.equal(llamadas[2][llamadas[2].indexOf('-f') + 1], 'worst[vcodec!=none][acodec!=none]/worst');
+    assert.equal(llamadas[2][llamadas[2].indexOf('--audio-quality') + 1], '64K');
+    assert.equal(r.mimetype, 'audio/mp4');
+  } finally { d.borrarDescarga(r.ruta); }
+});
+
+test('descargarAudio extracción ni ligera cabe: error claro sugiriendo !mp4', async (t) => {
+  silenciar(t);
+  let llamada = 0;
+  await assert.rejects(
+    d.descargarAudio(URL_OK, {
+      ejecutor: async () => {
+        llamada++;
+        const err = new Error('Command failed');
+        err.stderr = llamada === 1
+          ? 'ERROR: Requested format is not available'
+          : 'ERROR: File is larger than max-filesize (70.0 MiB).';
+        throw err;
+      },
+    }),
+    /Ni el audio más ligero cabe en 70 MB.*!mp4/,
+  );
+  assert.equal(llamada, 3, 'normal -> extraer ligero -> extraer worst, y ahí se rinde');
 });
 
 test('audio que pasa del máximo: error claro de audio con 70 MB', async () => {
@@ -212,7 +342,7 @@ test('audio que pasa del máximo: error claro de audio con 70 MB', async () => {
     d.descargarAudio('https://www.youtube.com/watch?v=x', {
       ejecutor: async (args) => { dirDe(args); return { codigo: 0, stdout: '', stderr: 'ERROR: File is larger than max-filesize (70.0 MiB).' }; },
     }),
-    /El audio pesa más del máximo permitido \(70 MB\)/,
+    /Ni el audio más ligero cabe en 70 MB.*!mp4/,
   );
 });
 

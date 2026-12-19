@@ -105,7 +105,21 @@ describe('comandos (nombres y respuestas básicas)', () => {
     const r = await procesarComando('!play mix larguísimo', {});
     assert.equal(r.audio, undefined, 'audio >16 MB no debe ir como audio directo');
     assert.equal(r.document, '/tmp/mix.m4a');
+    assert.equal(r.mimetype, 'audio/mp4', 'el documento debe llevar mimetype de audio explícito');
+    assert.equal(r.video, undefined);
     assert.ok(r.text.includes('como archivo'), 'debería explicar que va como archivo');
+  });
+
+  it('!play con audio .webm va como documento con mimetype de audio, nunca video', async (t) => {
+    const descargas = require('../src/descargas');
+    t.mock.method(descargas, 'descargarAudio', async (entrada) => (
+      { ruta: '/tmp/audio.webm', tamanoMB: 2.1, extension: 'webm', mimetype: 'audio/webm', consulta: entrada }
+    ));
+    const r = await procesarComando('!play doors soundtrack', {});
+    assert.equal(r.video, undefined, '!play no debe devolver video');
+    assert.equal(r.audio, undefined, 'webm no va como audio directo');
+    assert.equal(r.document, '/tmp/audio.webm');
+    assert.equal(r.mimetype, 'audio/webm', 'sin esto index.js deduciría video/webm de la extensión');
   });
 
   it('!info no muestra el número completo del dueño', async () => {

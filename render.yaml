@@ -51,7 +51,7 @@ services:
       - key: DESCARGA_MAX_MB
         value: "50"
       - key: AUDIO_MAX_MB
-        value: "25"
+        value: "60"
       - key: DESCARGA_MAX_ALTURA
         value: "480"
       - key: DESCARGA_MAX_SIMULTANEAS
