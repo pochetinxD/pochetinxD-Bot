@@ -68,3 +68,11 @@ services:
         value: "6"
       - key: ANTISPAM_ENABLED
         value: "true"
+      # Cookies de YouTube (cuenta secundaria desechable) para
+      # que YouTube no bloquee !play/!mp4 desde la IP de Render
+      # ("Sign in to confirm you're not a bot"). Va SOLO en el
+      # dashboard, en base64 de una línea; nunca aquí ni en el
+      # repo. Sin ella el bot jala igual, nomás YouTube puede
+      # bloquear descargas. Guardarla redespliega: re-vincular.
+      - key: COOKIES_YOUTUBE
+        sync: false

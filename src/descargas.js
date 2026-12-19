@@ -416,13 +416,168 @@ async function descargarImagenPin(urlPin, dirTmp, maxMB, opciones = {}) {
   return { ruta, tamanoMB, extension: ext, mimetype: mimePorExtension(ruta) };
 }
 
+// ---- Duración antes de bajar (búsqueda y links largos) ----
+// ytsearch1 agarraba ciegamente el primer resultado: si era un
+// mix/live de horas, ni el audio ligero (64 kbps) cabía en el
+// límite y !play respondía "ni el audio más ligero cabe" aunque
+// el segundo resultado fuera la rola normal de 3 minutos. Ahora
+// la búsqueda pide metadatos de varios resultados (ytsearch5,
+// --flat-playlist --dump-single-json: no baja nada) y elige el
+// primero con duración razonable. En links directos se pregunta
+// la duración antes de bajar (--skip-download --print duration)
+// y si ni en lo más ligero cabe, se avisa sin gastar la descarga
+// completa. Si la sonda de metadatos falla (bloqueo anti-bot,
+// red), se sigue como antes: el error real sale en la descarga.
+const RESULTADOS_BUSQUEDA = 5;
+
+// Duración máxima razonable para ELEGIR un resultado de búsqueda.
+// Audio: lo que cabe en maxMB a ~128 kbps (el selector normal va
+// a <=160/128; a 64 kbps del reintento ligero cabe el doble, pero
+// elegir un mix de 2 horas para bajarlo a 64 kbps no es lo que
+// pide quien busca una rola). 60 MB -> ~64 min. Video: 30 min,
+// más que eso a 480p/720p casi nunca cabe en el límite.
+function duracionMaximaBusquedaSeg(esAudio, maxMB) {
+  if (!esAudio) return 30 * 60;
+  return Math.floor((maxMB * 1024 * 8) / 128);
+}
+
+// Duración a partir de la cual un link DIRECTO seguro no cabe ni
+// en lo más ligero: audio a 64 kbps (60 MB -> ~128 min), video
+// una hora (a 480p eso ya pasa de sobra el límite típico). El
+// link directo lo eligió el usuario: solo se bloquea lo obvio,
+// lo demás lo decide --max-filesize como antes.
+function duracionMaximaDirectaSeg(esAudio, maxMB) {
+  if (!esAudio) return 60 * 60;
+  return Math.floor((maxMB * 1024 * 8) / 64);
+}
+
+// Elige el primer resultado con duración conocida y razonable.
+// Lives (sin duración o is_live) y mixes larguísimos se saltan.
+// Devuelve { url, duracionSeg } o null si ninguno sirve; si
+// ningún resultado trae duración, devuelve el primero (sin datos
+// no se inventa un rechazo: se intenta como antes).
+function elegirResultadoBusqueda(entradas, maxDurSeg) {
+  if (!Array.isArray(entradas) || !entradas.length) return null;
+  let hayDuracionConocida = false;
+  for (const e of entradas) {
+    if (!e || typeof e !== 'object') continue;
+    const dur = Number(e.duration);
+    const id = typeof e.id === 'string' && /^[A-Za-z0-9_-]{6,20}$/.test(e.id) ? e.id : null;
+    const url = id ? `https://www.youtube.com/watch?v=${id}`
+      : (typeof e.url === 'string' && detectarPlataforma(e.url) ? normalizarUrl(e.url) : null);
+    if (!url) continue;
+    if (e.is_live || !Number.isFinite(dur) || dur <= 0) continue;
+    hayDuracionConocida = true;
+    if (dur <= maxDurSeg) return { url, duracionSeg: dur };
+  }
+  if (hayDuracionConocida) return null; // todos larguísimos
+  const primero = entradas.find((e) => e && typeof e === 'object'
+    && ((typeof e.id === 'string' && /^[A-Za-z0-9_-]{6,20}$/.test(e.id))
+      || (typeof e.url === 'string' && detectarPlataforma(e.url))));
+  if (!primero) return null;
+  const url = /^[A-Za-z0-9_-]{6,20}$/.test(primero.id || '')
+    ? `https://www.youtube.com/watch?v=${primero.id}` : normalizarUrl(primero.url);
+  return { url, duracionSeg: null };
+}
+
+// Cookies desde variable secreta (COOKIES_YOUTUBE): en hosts con
+// disco efímero (Render) un cookies.txt puesto a mano se borra en
+// cada redespliegue, así que el bot lo materializa desde la
+// variable al necesitarlo. Acepta texto Netscape crudo, con \n y
+// \t escapados, o base64 de una línea (lo más fácil de pegar en
+// un dashboard). Nunca se loguea el contenido: si no valida, se
+// avisa genérico y se sigue sin cookies (o con el archivo que ya
+// hubiera). Cuenta secundaria desechable siempre, nunca la
+// principal: YouTube puede marcarla.
+const COOKIES_MAX_BYTES = 256 * 1024;
+let cookiesVariableCache = null; // { valor, ruta, ok }
+let cookiesVariableAvisado = false;
+
+function decodificarCookiesVariable(valor) {
+  if (typeof valor !== 'string') return null;
+  const texto = valor.trim();
+  if (!texto || texto.length > COOKIES_MAX_BYTES * 2) return null;
+  let crudo = null;
+  if (texto.includes('\t') || texto.startsWith('#') || texto.includes('\\n')) {
+    crudo = texto.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\\t/g, '\t');
+  } else if (/^[A-Za-z0-9+/=_-]+$/.test(texto)) {
+    try { crudo = Buffer.from(texto, 'base64').toString('utf8'); } catch { return null; }
+  }
+  if (!crudo || crudo.includes('\0') || Buffer.byteLength(crudo) > COOKIES_MAX_BYTES) return null;
+  // Tiene que parecer Netscape de verdad: al menos una línea de
+  // cookie (7 campos separados por tab) de youtube/google.
+  const valida = crudo.split(/\r?\n/).some((linea) => {
+    if (!linea || linea.startsWith('#')) return false;
+    const campos = linea.split('\t');
+    return campos.length >= 7 && /(^|\.)(youtube|google)\.com$/i.test(campos[0].trim());
+  });
+  return valida ? (crudo.endsWith('\n') ? crudo : `${crudo}\n`) : null;
+}
+
+function prepararCookiesDesdeVariable(valor, rutaDestino) {
+  const crudo = decodificarCookiesVariable(valor);
+  if (!crudo) return null;
+  try {
+    fs.mkdirSync(path.dirname(rutaDestino), { recursive: true });
+    const tmp = `${rutaDestino}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, crudo, { mode: 0o600 });
+    fs.renameSync(tmp, rutaDestino);
+    try { fs.chmodSync(rutaDestino, 0o600); } catch { /* Windows no aplica */ }
+    return rutaDestino;
+  } catch {
+    return null;
+  }
+}
+
+function argsCookies() {
+  const cookies = path.resolve(RAIZ, config.COOKIES_FILE || 'cookies.txt');
+  const valor = config.COOKIES_YOUTUBE || '';
+  if (valor) {
+    if (!cookiesVariableCache || cookiesVariableCache.valor !== valor || cookiesVariableCache.ruta !== cookies) {
+      const ok = prepararCookiesDesdeVariable(valor, cookies) !== null;
+      cookiesVariableCache = { valor, ruta: cookies, ok };
+      if (!ok && !cookiesVariableAvisado) {
+        cookiesVariableAvisado = true;
+        console.warn('[DL] COOKIES_YOUTUBE no parece un cookies.txt válido; sigo sin esas cookies.');
+      }
+    }
+    if (cookiesVariableCache.ok) return ['--cookies', cookies];
+  }
+  return fs.existsSync(cookies) ? ['--cookies', cookies] : [];
+}
+
+// Sonda de búsqueda: metadatos de los primeros resultados sin
+// bajar nada. Devuelve las entradas o null si no se pudo saber.
+async function sondarBusqueda(ejecutar, consulta, timeoutMs) {
+  const salida = await ejecutar([
+    '--ignore-config', '--no-warnings', '--flat-playlist',
+    '--dump-single-json', ...argsCookies(), '--',
+    `ytsearch${RESULTADOS_BUSQUEDA}:${consulta}`,
+  ], Math.min(timeoutMs, 60000));
+  const datos = JSON.parse(String((salida && salida.stdout) || ''));
+  return Array.isArray(datos.entries) ? datos.entries : null;
+}
+
+// Sonda de link directo: duración en segundos o null si la
+// plataforma no la dice / la sonda falla.
+async function sondarDuracion(ejecutar, url, timeoutMs) {
+  const salida = await ejecutar([
+    '--ignore-config', '--no-playlist', '--playlist-items', '1',
+    '--no-warnings', '--skip-download', '--print', 'duration',
+    ...argsCookies(), '--', url,
+  ], Math.min(timeoutMs, 60000));
+  const dur = Number(String((salida && salida.stdout) || '').trim().split(/\s+/)[0]);
+  return Number.isFinite(dur) && dur > 0 ? dur : null;
+}
+
 /**
  * Descarga un video (o solo el audio con `opciones.audio`, para
  * !play: baja el mejor stream de audio tal cual, sin convertir,
  * y con límite AUDIO_MAX_MB, 70 MB por default).
  * `url` puede ser un link de TikTok/YouTube/Instagram/Facebook/
  * Pinterest, o un texto libre para buscar en YouTube (ej. "doors
- * soundtrack": baja el primer resultado con ytsearch1:). Los pins
+ * soundtrack": se revisan los primeros resultados y se baja el
+ * primero con duración razonable, no un mix de horas). Los pins
  * de Pinterest sin video se bajan como imagen (foto del pin).
  * Devuelve { ruta, plataforma, tamanoMB, extension, mimetype,
  * consulta, esImagen } (consulta solo en modo búsqueda, esImagen
@@ -444,7 +599,7 @@ async function descargarVideo(url, opciones = {}) {
   if (esBusq) {
     if (texto.length > 200) throw new Error('La búsqueda es muy larga, we. Acórtala tantito.');
     plataforma = PLATAFORMAS[0]; // la búsqueda es en YouTube
-    urlYtDlp = `ytsearch1:${texto}`;
+    urlYtDlp = `ytsearch1:${texto}`; // respaldo si la sonda falla
     consulta = texto;
   } else {
     const urlNormal = normalizarUrl(url);
@@ -464,6 +619,34 @@ async function descargarVideo(url, opciones = {}) {
   descargasActivas++;
   let dirTmp = null;
   try {
+    // Duración antes de bajar: en búsqueda se elige el primer
+    // resultado razonable entre varios (no el mix de horas que
+    // salga primero); en link directo se avisa claro si ni en lo
+    // más ligero cabe, sin gastar la descarga completa. Si la
+    // sonda falla, se sigue como antes y el error real (anti-bot,
+    // red) sale traducido en la descarga.
+    if (esBusq) {
+      let entradas = null;
+      try { entradas = await sondarBusqueda(ejecutar, consulta, timeoutMs); } catch { /* respaldo ytsearch1 */ }
+      if (entradas !== null) {
+        if (!entradas.length) throw new Error('No encontré nada con esa búsqueda, we. Prueba con otras palabras.');
+        const elegido = elegirResultadoBusqueda(entradas, duracionMaximaBusquedaSeg(esAudio, maxMB));
+        if (!elegido) {
+          const maxMin = Math.round(duracionMaximaBusquedaSeg(esAudio, maxMB) / 60);
+          throw new Error(`Los primeros resultados de esa búsqueda son muy largos para bajarlos como ${que} (máximo ~${maxMin} min), we. Prueba con el link directo o afina la búsqueda.`);
+        }
+        urlYtDlp = elegido.url;
+      }
+    } else if (plataforma.id !== 'pinterest') {
+      let duracionSeg = null;
+      try { duracionSeg = await sondarDuracion(ejecutar, urlYtDlp, timeoutMs); } catch { /* se intenta bajar igual */ }
+      if (duracionSeg !== null && duracionSeg > duracionMaximaDirectaSeg(esAudio, maxMB)) {
+        const min = Math.round(duracionSeg / 60);
+        throw new Error(esAudio
+          ? `Ese audio dura ~${min} min y ni el más ligero cabe en ${maxMB} MB, we. Prueba con !mp4 o con otro link.`
+          : `Ese video dura ~${min} min y pesa más del máximo permitido (${maxMB} MB), we.`);
+      }
+    }
     // Carpeta temporal única por descarga (se borra junto al archivo).
     // Va dentro del try: si falla, el finally igual baja el contador.
     dirTmp = fs.mkdtempSync(path.join(os.tmpdir(), PREFIJO_TMP));
@@ -524,8 +707,7 @@ async function descargarVideo(url, opciones = {}) {
           '--ffmpeg-location', require('./stickers').binFfmpeg());
       }
       // Cookies opcionales para TikTok/IG/FB que piden login.
-      const cookies = path.resolve(RAIZ, config.COOKIES_FILE || 'cookies.txt');
-      if (fs.existsSync(cookies)) args.push('--cookies', cookies);
+      args.push(...argsCookies());
       // '--' evita que un link raro se interprete como opción de yt-dlp.
       args.push('--', urlYtDlp);
       return args;
@@ -674,6 +856,8 @@ function limpiarDescargasViejas(maxEdadMs = 30 * 60 * 1000) {
 module.exports = {
   PLATAFORMAS, normalizarUrl, detectarPlataforma, esUrlVideo, esBusqueda, mimePorExtension, mimeAudioPorExtension,
   hayCupoDescarga, binYtDlp, versionYtDlp, correrYtDlp, envYtDlp, descargarVideo, descargarAudio, descargarImagenPin, resolverEnlaceCorto,
+  duracionMaximaBusquedaSeg, duracionMaximaDirectaSeg, elegirResultadoBusqueda,
+  decodificarCookiesVariable, prepararCookiesDesdeVariable, argsCookies,
   borrarDescarga, limpiarDescargasViejas,
   HOSTS_IMAGEN, hostPermitido, fetchConTimeout, leerBufferConLimite, leerJsonConLimite, bajarImagenSegura,
 };

@@ -52,6 +52,13 @@ module.exports = {
   // Cookies opcionales (formato Netscape) para TikTok/IG/FB
   // que piden login. Si el archivo no existe, se intenta sin cookies.
   COOKIES_FILE: process.env.COOKIES_FILE || './cookies.txt',
+  // Cookies de YouTube como variable secreta (hosts con disco
+  // efímero como Render: el archivo se borra en cada redespliegue,
+  // la variable no). Acepta el texto Netscape tal cual, con \n
+  // escapados, o en base64 de una línea. SOLO cuenta secundaria
+  // desechable, nunca la principal, y jamás en el repo ni en chat:
+  // va en el dashboard del host / en tu .env local.
+  COOKIES_YOUTUBE: process.env.COOKIES_YOUTUBE || '',
   YT_DLP_BIN: process.env.YT_DLP_BIN || 'yt-dlp',
   // WhatsApp solo acepta ~16 MB como video directo; si pesa
   // más, se manda como documento.

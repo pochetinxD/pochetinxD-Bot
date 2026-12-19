@@ -248,7 +248,8 @@ async function procesarComando(texto, ctx = {}) {
     case 'descargar': {
       if (!config.DESCARGAS_ENABLED) return 'Las descargas están apagadas por el momento, we.';
       // Acepta link o texto libre: con texto busca en YouTube y
-      // baja el primer resultado (ytsearch1:).
+      // baja el primer resultado con duración razonable (no un
+      // mix de horas: ver sondarBusqueda en descargas.js).
       const entrada = args.join(' ').trim();
       if (!entrada) return `Pásame el link o lo que quieres buscar, we. Ejemplos: ${PREFIX}${cmd} https://www.tiktok.com/@alguien/video/123 o ${PREFIX}${cmd} doors soundtrack`;
       const busq = esBusqueda(entrada);

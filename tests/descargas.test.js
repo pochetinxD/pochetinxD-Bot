@@ -20,6 +20,12 @@ function crear(args, nombre = 'video.mp4', bytes = 2048) {
 }
 const ok = (stdout = '', stderr = '') => ({ stdout, stderr });
 const silenciar = (t) => t.mock.method(console, 'error', () => {});
+// Antes de bajar, el bot sonda metadatos (duración del link o
+// resultados de búsqueda): los mocks que cuentan intentos de
+// descarga deben ignorar esa llamada.
+const esSonda = (args) => args.includes('--dump-single-json') || args.includes('--print');
+const sondaDuracionOk = (seg = 180) => ok(`${seg}\n`);
+const sondaBusqueda = (entradas) => ok(JSON.stringify({ entries: entradas }));
 
 test('normalizarUrl: agrega esquema, limpia <> y rechaza basura', () => {
   assert.equal(d.normalizarUrl('tiktok.com/@a/video/1'), 'https://tiktok.com/@a/video/1');
@@ -155,17 +161,149 @@ test('descargarAudio: formato bestaudio y límite 70 MB', async () => {
   } finally { d.borrarDescarga(r.ruta); }
 });
 
-test('descargarAudio con búsqueda: ytsearch1 + formato de audio', async () => {
-  let argsVistos;
+test('descargarAudio con búsqueda: sonda resultados y baja el elegido como audio', async () => {
+  const llamadas = [];
   const r = await d.descargarAudio('doors soundtrack', {
-    ejecutor: async (args) => { argsVistos = args; crear(args); return ok(); },
+    ejecutor: async (args) => {
+      llamadas.push(args);
+      if (esSonda(args)) return sondaBusqueda([{ id: 'abc123XYZ_-', duration: 214 }]);
+      crear(args, 'audio.m4a');
+      return ok();
+    },
   });
   try {
-    assert.equal(argsVistos[argsVistos.length - 1], 'ytsearch1:doors soundtrack');
-    const iFormato = argsVistos.indexOf('-f');
-    assert.ok(argsVistos[iFormato + 1].startsWith('bestaudio'));
+    assert.equal(llamadas[0][llamadas[0].length - 1], 'ytsearch5:doors soundtrack');
+    assert.ok(llamadas[0].includes('--flat-playlist'));
+    const descarga = llamadas[1];
+    assert.equal(descarga[descarga.length - 1], 'https://www.youtube.com/watch?v=abc123XYZ_-');
+    const iFormato = descarga.indexOf('-f');
+    assert.ok(descarga[iFormato + 1].startsWith('bestaudio'), 'selector puro-audio intacto');
     assert.equal(r.consulta, 'doors soundtrack');
+    assert.equal(r.mimetype, 'audio/mp4');
   } finally { d.borrarDescarga(r.ruta); }
+});
+
+test('descargarAudio búsqueda: salta el mix de horas y elige la rola corta', async () => {
+  // Caso UROBOROS: el primer resultado es un mix/live larguísimo
+  // que ni a 64 kbps cabe en 60 MB; el segundo es la rola normal.
+  let urlDescarga;
+  const r = await d.descargarAudio('UROBOROS', {
+    maxMB: 60,
+    ejecutor: async (args) => {
+      if (esSonda(args)) {
+        return sondaBusqueda([
+          { id: 'mixlargo123', duration: 3 * 3600 },
+          { id: 'live1234567', duration: null, is_live: true },
+          { id: 'rolacorta12', duration: 187 },
+        ]);
+      }
+      urlDescarga = args[args.length - 1];
+      crear(args, 'audio.m4a');
+      return ok();
+    },
+  });
+  try {
+    assert.equal(urlDescarga, 'https://www.youtube.com/watch?v=rolacorta12');
+    assert.equal(r.extension, 'm4a');
+  } finally { d.borrarDescarga(r.ruta); }
+});
+
+test('descargarAudio búsqueda: todos los resultados larguísimos, error claro sin bajar', async () => {
+  let descargas = 0;
+  await assert.rejects(
+    d.descargarAudio('mix eterno', {
+      maxMB: 60,
+      ejecutor: async (args) => {
+        if (esSonda(args)) {
+          return sondaBusqueda([
+            { id: 'mixlargo123', duration: 5 * 3600 },
+            { id: 'otromix1234', duration: 2 * 3600 },
+          ]);
+        }
+        descargas++;
+        return ok();
+      },
+    }),
+    /muy largos para bajarlos como audio \(máximo ~64 min\)/,
+  );
+  assert.equal(descargas, 0, 'no debió intentar bajar nada');
+});
+
+test('descargarVideo búsqueda: salta el resultado de horas y baja el corto', async () => {
+  let urlDescarga;
+  const r = await d.descargarVideo('doors soundtrack', {
+    ejecutor: async (args) => {
+      if (esSonda(args)) {
+        return sondaBusqueda([
+          { id: 'mixlargo123', duration: 4 * 3600 },
+          { id: 'videocorto1', duration: 600 },
+        ]);
+      }
+      urlDescarga = args[args.length - 1];
+      crear(args);
+      return ok();
+    },
+  });
+  try {
+    assert.equal(urlDescarga, 'https://www.youtube.com/watch?v=videocorto1');
+    assert.equal(r.extension, 'mp4');
+    assert.equal(r.mimetype, 'video/mp4');
+  } finally { d.borrarDescarga(r.ruta); }
+});
+
+test('link directo de audio larguísimo: avisa por duración sin bajar', async () => {
+  let descargas = 0;
+  await assert.rejects(
+    d.descargarAudio('https://www.youtube.com/watch?v=mixlargo123', {
+      maxMB: 60,
+      ejecutor: async (args) => {
+        if (esSonda(args)) return sondaDuracionOk(3 * 3600);
+        descargas++;
+        return ok();
+      },
+    }),
+    /dura ~180 min y ni el más ligero cabe en 60 MB/,
+  );
+  assert.equal(descargas, 0, 'no gastó la descarga completa');
+});
+
+test('link directo normal: sonda de duración corta y descarga igual que antes', async () => {
+  const llamadas = [];
+  const r = await d.descargarAudio('https://www.youtube.com/watch?v=rolacorta12', {
+    ejecutor: async (args) => {
+      llamadas.push(args);
+      if (esSonda(args)) return sondaDuracionOk(187);
+      crear(args, 'audio.m4a');
+      return ok();
+    },
+  });
+  try {
+    assert.equal(llamadas.length, 2);
+    assert.ok(llamadas[0].includes('--skip-download'));
+    assert.equal(llamadas[1][llamadas[1].length - 1], 'https://www.youtube.com/watch?v=rolacorta12');
+    assert.equal(r.mimetype, 'audio/mp4');
+  } finally { d.borrarDescarga(r.ruta); }
+});
+
+test('sonda de duración que falla: se intenta bajar igual (error real en la descarga)', async () => {
+  const r = await d.descargarVideo(URL_OK, {
+    ejecutor: async (args) => {
+      if (esSonda(args)) throw new Error('sonda caída');
+      crear(args);
+      return ok();
+    },
+  });
+  d.borrarDescarga(r.ruta);
+  assert.equal(r.extension, 'mp4');
+});
+
+test('elegirResultadoBusqueda: sin duraciones conocidas cae al primero; ids raros no pasan', () => {
+  assert.equal(d.elegirResultadoBusqueda([{ id: 'abc123XYZ_-', duration: null }], 3600).url,
+    'https://www.youtube.com/watch?v=abc123XYZ_-');
+  assert.equal(d.elegirResultadoBusqueda([{ id: 'x"; rm -rf', duration: 10 }], 3600), null);
+  assert.equal(d.elegirResultadoBusqueda([], 3600), null);
+  assert.equal(d.duracionMaximaBusquedaSeg(true, 60), 3840);
+  assert.equal(d.duracionMaximaDirectaSeg(true, 60), 7680);
 });
 
 test('descargarAudio sin stream solo-audio (TikTok): extrae audio del combinado', async (t) => {
@@ -173,6 +311,7 @@ test('descargarAudio sin stream solo-audio (TikTok): extrae audio del combinado'
   const llamadas = [];
   const r = await d.descargarAudio(URL_OK, {
     ejecutor: async (args) => {
+      if (esSonda(args)) return sondaDuracionOk();
       llamadas.push(args);
       if (llamadas.length === 1) {
         const err = new Error('Command failed');
@@ -230,6 +369,7 @@ test('descargarAudio extracción sin m4a: falla claro en vez de mandar el video'
   await assert.rejects(
     d.descargarAudio(URL_OK, {
       ejecutor: async (args) => {
+        if (esSonda(args)) return sondaDuracionOk();
         llamada++;
         dir = dirDe(args);
         if (llamada === 1) {
@@ -273,6 +413,7 @@ test('descargarAudio que choca con max-filesize: reintenta ligero (abr<=64)', as
   const llamadas = [];
   const r = await d.descargarAudio('https://www.youtube.com/watch?v=x', {
     ejecutor: async (args) => {
+      if (esSonda(args)) return sondaDuracionOk();
       llamadas.push(args);
       if (llamadas.length === 1) {
         const err = new Error('Command failed');
@@ -295,6 +436,7 @@ test('descargarAudio extracción que choca con max-filesize: combinado worst abs
   const llamadas = [];
   const r = await d.descargarAudio(URL_OK, {
     ejecutor: async (args) => {
+      if (esSonda(args)) return sondaDuracionOk();
       llamadas.push(args);
       if (llamadas.length === 1) {
         const err = new Error('Command failed');
@@ -346,22 +488,34 @@ test('audio que pasa del máximo: error claro de audio con 70 MB', async () => {
   );
 });
 
-test('audio sin resultados: error claro y temporal borrado', async () => {
-  let dir;
+test('audio sin resultados: error claro sin bajar nada', async () => {
+  let descargas = 0;
   await assert.rejects(
-    d.descargarAudio('zzzqqq sin resultados', { ejecutor: async (args) => { dir = dirDe(args); return ok(); } }),
+    d.descargarAudio('zzzqqq sin resultados', {
+      ejecutor: async (args) => {
+        if (esSonda(args)) return sondaBusqueda([]);
+        descargas++;
+        return ok();
+      },
+    }),
     /No encontré nada/,
   );
-  assert.equal(fs.existsSync(dir), false);
+  assert.equal(descargas, 0);
 });
 
-test('descargarVideo con búsqueda: usa ytsearch1 y trae el primer resultado de YouTube', async () => {
-  let ultimo;
+test('descargarVideo con búsqueda: sonda ytsearch5 y baja el resultado elegido', async () => {
+  const llamadas = [];
   const r = await d.descargarVideo('doors soundtrack', {
-    ejecutor: async (args) => { ultimo = args[args.length - 1]; crear(args); return ok(); },
+    ejecutor: async (args) => {
+      llamadas.push(args);
+      if (esSonda(args)) return sondaBusqueda([{ id: 'abc123XYZ_-', duration: 214 }]);
+      crear(args);
+      return ok();
+    },
   });
   try {
-    assert.equal(ultimo, 'ytsearch1:doors soundtrack');
+    assert.equal(llamadas[0][llamadas[0].length - 1], 'ytsearch5:doors soundtrack');
+    assert.equal(llamadas[1][llamadas[1].length - 1], 'https://www.youtube.com/watch?v=abc123XYZ_-');
     assert.equal(r.plataforma.id, 'youtube');
     assert.equal(r.consulta, 'doors soundtrack');
     assert.equal(r.extension, 'mp4');
@@ -369,12 +523,16 @@ test('descargarVideo con búsqueda: usa ytsearch1 y trae el primer resultado de 
 });
 
 test('descargarVideo con búsqueda de una palabra también busca', async () => {
-  let ultimo;
+  let sonda;
   const r = await d.descargarVideo('doors', {
-    ejecutor: async (args) => { ultimo = args[args.length - 1]; crear(args); return ok(); },
+    ejecutor: async (args) => {
+      if (esSonda(args)) { sonda = args[args.length - 1]; return sondaBusqueda([{ id: 'abc123XYZ_-', duration: 214 }]); }
+      crear(args);
+      return ok();
+    },
   });
   d.borrarDescarga(r.ruta);
-  assert.equal(ultimo, 'ytsearch1:doors');
+  assert.equal(sonda, 'ytsearch5:doors');
 });
 
 test('resolverEnlaceCorto: pin.it se resuelve, otros links no se tocan', async () => {
@@ -450,13 +608,19 @@ test('búsqueda muy larga se rechaza sin ejecutar nada', async () => {
   assert.equal(llamado, false);
 });
 
-test('búsqueda sin resultados: error claro y temporal borrado', async () => {
-  let dir;
+test('búsqueda sin resultados: error claro sin bajar nada', async () => {
+  let descargas = 0;
   await assert.rejects(
-    d.descargarVideo('zzzqqq sin resultados', { ejecutor: async (args) => { dir = dirDe(args); return ok(); } }),
+    d.descargarVideo('zzzqqq sin resultados', {
+      ejecutor: async (args) => {
+        if (esSonda(args)) return sondaBusqueda([]);
+        descargas++;
+        return ok();
+      },
+    }),
     /No encontré nada/,
   );
-  assert.equal(fs.existsSync(dir), false);
+  assert.equal(descargas, 0);
 });
 
 test('link inválido: no ejecuta nada', async () => {
@@ -758,6 +922,50 @@ test('versionYtDlp: si lo mata el timeout, el log lo dice (no un falso "no exist
     assert.match(errores[0], /SIGKILL/);
   } finally {
     config.YT_DLP_BIN = antesBin;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Cookies desde variable secreta (Render, disco efímero): el bot
+// materializa cookies.txt desde COOKIES_YOUTUBE sin loguearlo.
+const COOKIES_FALSAS = '# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1893456000\tSID\tvalor-falso-de-prueba\n';
+
+test('cookies variable: acepta Netscape crudo, escapado y base64', () => {
+  assert.equal(d.decodificarCookiesVariable(COOKIES_FALSAS), COOKIES_FALSAS);
+  const escapado = COOKIES_FALSAS.replace(/\t/g, '\\t').replace(/\n/g, '\\n');
+  assert.equal(d.decodificarCookiesVariable(escapado), COOKIES_FALSAS);
+  const b64 = Buffer.from(COOKIES_FALSAS).toString('base64');
+  assert.equal(d.decodificarCookiesVariable(b64), COOKIES_FALSAS);
+});
+
+test('cookies variable: rechaza basura, otro dominio y vacío', () => {
+  assert.equal(d.decodificarCookiesVariable(''), null);
+  assert.equal(d.decodificarCookiesVariable('no-es-base64!!'), null);
+  assert.equal(d.decodificarCookiesVariable('.ejemplo.com\tTRUE\t/\tTRUE\t1893456000\tSID\tx\n'), null);
+  assert.equal(d.decodificarCookiesVariable(Buffer.from('hola').toString('base64')), null);
+});
+
+test('cookies variable: escribe el archivo y argsCookies lo usa sin filtrar el valor', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cookies-bot-'));
+  const ruta = path.join(dir, 'cookies.txt');
+  const antesFile = config.COOKIES_FILE;
+  const antesVar = config.COOKIES_YOUTUBE;
+  const avisos = [];
+  t.mock.method(console, 'warn', (...a) => avisos.push(a.join(' ')));
+  config.COOKIES_FILE = ruta;
+  config.COOKIES_YOUTUBE = Buffer.from(COOKIES_FALSAS).toString('base64');
+  try {
+    assert.deepEqual(d.argsCookies(), ['--cookies', ruta]);
+    assert.equal(fs.readFileSync(ruta, 'utf8'), COOKIES_FALSAS);
+    assert.ok(!avisos.join(' ').includes('valor-falso-de-prueba'));
+    // Variable inválida: no truena y no filtra nada en el aviso.
+    config.COOKIES_YOUTUBE = 'basura-invalida!!';
+    fs.rmSync(ruta, { force: true });
+    assert.deepEqual(d.argsCookies(), []);
+    assert.ok(!avisos.join(' ').includes('basura-invalida'));
+  } finally {
+    config.COOKIES_FILE = antesFile;
+    config.COOKIES_YOUTUBE = antesVar;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
