@@ -110,7 +110,7 @@ function menuTexto() {
     `${PREFIX}mp4 <link o búsqueda> — bajar video de TikTok/YouTube/IG/FB/Pinterest o buscar en YouTube`,
     `${PREFIX}dl / ${PREFIX}descargar <link o búsqueda> — lo mismo que ${PREFIX}mp4 (video)`,
     `${PREFIX}pin <búsqueda> — buscar en Pinterest y bajar las primeras 7 fotos (videos solo con link, con !dl)`,
-    `${PREFIX}play <link o búsqueda> — bajar solo el audio, sin video (máx. 70 MB)`,
+    `${PREFIX}play <link o búsqueda> — bajar solo el audio, sin video`,
     `${PREFIX}s — foto o video a sticker (responde la media o mándala con ${PREFIX}s de caption)`,
     `${PREFIX}sa — video a sticker con su audio original 🔊`,
     `${PREFIX}help / ${PREFIX}menu — este menú`,
@@ -295,7 +295,7 @@ async function procesarComando(texto, ctx = {}) {
       if (!config.DESCARGAS_ENABLED) return 'Las descargas están apagadas por el momento, we.';
       // Igual que !mp4/!dl (link o búsqueda en YouTube), pero solo el
       // audio, nunca video: el mejor stream tal cual, sin convertir, con
-      // límite AUDIO_MAX_MB (70 MB por default).
+      // límite AUDIO_MAX_MB.
       const entrada = args.join(' ').trim();
       if (!entrada) return `Pásame el link o la rola que quieres, we. Ejemplos: ${PREFIX}play https://www.youtube.com/watch?v=... o ${PREFIX}play doors soundtrack`;
       const busq = esBusqueda(entrada);

@@ -969,3 +969,45 @@ test('cookies variable: escribe el archivo y argsCookies lo usa sin filtrar el v
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('regresión Claude: anti-bot no se clasifica como pesado por el --max-filesize del comando', async (t) => {
+  silenciar(t);
+  let descargas = 0;
+  await assert.rejects(
+    d.descargarAudio('https://www.youtube.com/watch?v=abc123XYZ_-', {
+      ejecutor: async (args) => {
+        if (esSonda(args)) return sondaDuracionOk();
+        descargas++;
+        // Así llega el error real de execFile: message trae la
+        // línea del comando CON --max-filesize; stderr trae la causa.
+        const err = new Error('Command failed: /usr/local/bin/yt-dlp --ignore-config --max-filesize 60M -f bestaudio -- https://www.youtube.com/watch?v=abc123XYZ_-');
+        err.stderr = 'ERROR: [youtube] abc123XYZ_-: Sign in to confirm you’re not a bot.';
+        throw err;
+      },
+    }),
+    /comprobar que no soy bot/,
+  );
+  assert.equal(descargas, 1, 'sin reintento ligero: no era problema de tamaño');
+  const err = new Error('Command failed: yt-dlp --max-filesize 60M');
+  err.stderr = 'ERROR: Sign in to confirm you’re not a bot.';
+  assert.ok(!/max-filesize/.test(d.textoErrorYtDlp(err)));
+});
+
+test('elegirResultadoBusqueda: prefiere rola <=20 min sobre mix que apenas cabe', () => {
+  const elegido = d.elegirResultadoBusqueda([
+    { id: 'mixlargo123', duration: 3600 },
+    { id: 'rolacorta12', duration: 187 },
+  ], 3840);
+  assert.equal(elegido.url, 'https://www.youtube.com/watch?v=rolacorta12');
+  const soloMix = d.elegirResultadoBusqueda([{ id: 'mixlargo123', duration: 3600 }], 3840);
+  assert.equal(soloMix.url, 'https://www.youtube.com/watch?v=mixlargo123');
+});
+
+test('argsJsRuntime: con Node >=22 habilita node explícito para yt-dlp', () => {
+  const mayor = Number(process.versions.node.split('.')[0]);
+  if (mayor >= 22) {
+    assert.deepEqual(d.argsJsRuntime(), ['--js-runtimes', `node:${process.execPath}`]);
+  } else {
+    assert.deepEqual(d.argsJsRuntime(), []);
+  }
+});

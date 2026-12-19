@@ -277,6 +277,30 @@ function correrYtDlp(args, timeoutMs) {
   });
 }
 
+// Texto real de un error de yt-dlp para clasificarlo. OJO: el
+// err.message de execFile incluye la línea completa del comando
+// ("Command failed: yt-dlp ... --max-filesize 60M ..."), así que
+// buscar 'max-filesize' ahí marca CUALQUIER fallo (anti-bot de
+// YouTube incluido) como "muy pesado". Solo stderr/stdout dicen
+// qué pasó de verdad; si no hay, se usa el mensaje sin su primera
+// línea (la del comando).
+function textoErrorYtDlp(err) {
+  const salida = `${(err && err.stderr) || ''}\n${(err && err.stdout) || ''}`.trim();
+  if (salida) return salida;
+  const mensaje = String((err && err.message) || err || '');
+  return mensaje.split('\n').slice(1).join('\n').trim();
+}
+
+// yt-dlp actual necesita un runtime JS para los retos de YouTube
+// y solo usa Deno por default: teniendo Node >=22 (Docker trae
+// 24) hay que habilitarlo explícito. Con Node <22 no se pasa la
+// opción (runtime no soportado / yt-dlp viejo en PC Windows):
+// se sigue como antes en vez de romper la descarga.
+function argsJsRuntime() {
+  const mayor = Number(String(process.versions.node || '').split('.')[0]);
+  return mayor >= 22 ? ['--js-runtimes', `node:${process.execPath}`] : [];
+}
+
 // Versión de yt-dlp si responde, null si no está o no ejecuta.
 // Se usa al arrancar para avisar en consola (index.js). El error
 // NO se traga: se loguea con código, mensaje y stderr recortado,
@@ -314,7 +338,7 @@ function traducirError(err, { timeoutMs, maxMB, esAudio }) {
   if (err && (err.killed || err.signal)) {
     return `Se tardó más de ${Math.round(timeoutMs / 1000)} s y lo cancelé. Puede que la plataforma esté bloqueando al bot; prueba más tarde o con otro link.`;
   }
-  const crudo = `${(err && err.stderr) || ''}\n${(err && err.stdout) || ''}\n${(err && err.message) || ''}`;
+  const crudo = textoErrorYtDlp(err);
   console.error(`[DL] yt-dlp falló: ${crudo.trim().split('\n').slice(-3).join(' | ').slice(0, 400)}`);
   const t = crudo.toLowerCase();
   if (t.includes('max-filesize')) return `El video pesa más del máximo permitido (${maxMB} MB), we.`;
@@ -397,7 +421,7 @@ async function descargarImagenPin(urlPin, dirTmp, maxMB, opciones = {}) {
   const ejecutar = opciones.ejecutor || correrYtDlp;
   const timeoutMs = num(opciones.timeoutMs, num(config.DESCARGA_TIMEOUT_MS, 180000));
   const salida = await ejecutar(
-    ['--ignore-config', '--no-warnings', '--get-thumbnail', '--', urlPin], timeoutMs);
+    ['--ignore-config', '--no-warnings', ...argsJsRuntime(), '--get-thumbnail', '--', urlPin], timeoutMs);
   const texto = `${(salida && salida.stdout) || ''}\n${(salida && salida.stderr) || ''}`;
   const linea = texto.split(/\r?\n/).map((l) => l.trim()).reverse()
     .find((l) => /^https?:\/\/\S+\.(jpg|jpeg|png|webp|gif)(\?\S*)?$/i.test(l));
@@ -459,6 +483,7 @@ function duracionMaximaDirectaSeg(esAudio, maxMB) {
 function elegirResultadoBusqueda(entradas, maxDurSeg) {
   if (!Array.isArray(entradas) || !entradas.length) return null;
   let hayDuracionConocida = false;
+  let primerRazonable = null;
   for (const e of entradas) {
     if (!e || typeof e !== 'object') continue;
     const dur = Number(e.duration);
@@ -468,8 +493,12 @@ function elegirResultadoBusqueda(entradas, maxDurSeg) {
     if (!url) continue;
     if (e.is_live || !Number.isFinite(dur) || dur <= 0) continue;
     hayDuracionConocida = true;
-    if (dur <= maxDurSeg) return { url, duracionSeg: dur };
+    // Preferencia: una rola normal (<=20 min) gana sobre un mix
+    // que apenas cabe en el límite, aunque salga después.
+    if (dur <= Math.min(20 * 60, maxDurSeg)) return { url, duracionSeg: dur };
+    if (dur <= maxDurSeg && !primerRazonable) primerRazonable = { url, duracionSeg: dur };
   }
+  if (primerRazonable) return primerRazonable;
   if (hayDuracionConocida) return null; // todos larguísimos
   const primero = entradas.find((e) => e && typeof e === 'object'
     && ((typeof e.id === 'string' && /^[A-Za-z0-9_-]{6,20}$/.test(e.id))
@@ -551,7 +580,7 @@ function argsCookies() {
 async function sondarBusqueda(ejecutar, consulta, timeoutMs) {
   const salida = await ejecutar([
     '--ignore-config', '--no-warnings', '--flat-playlist',
-    '--dump-single-json', ...argsCookies(), '--',
+    '--dump-single-json', ...argsJsRuntime(), ...argsCookies(), '--',
     `ytsearch${RESULTADOS_BUSQUEDA}:${consulta}`,
   ], Math.min(timeoutMs, 60000));
   const datos = JSON.parse(String((salida && salida.stdout) || ''));
@@ -564,7 +593,7 @@ async function sondarDuracion(ejecutar, url, timeoutMs) {
   const salida = await ejecutar([
     '--ignore-config', '--no-playlist', '--playlist-items', '1',
     '--no-warnings', '--skip-download', '--print', 'duration',
-    ...argsCookies(), '--', url,
+    ...argsJsRuntime(), ...argsCookies(), '--', url,
   ], Math.min(timeoutMs, 60000));
   const dur = Number(String((salida && salida.stdout) || '').trim().split(/\s+/)[0]);
   return Number.isFinite(dur) && dur > 0 ? dur : null;
@@ -573,7 +602,7 @@ async function sondarDuracion(ejecutar, url, timeoutMs) {
 /**
  * Descarga un video (o solo el audio con `opciones.audio`, para
  * !play: baja el mejor stream de audio tal cual, sin convertir,
- * y con límite AUDIO_MAX_MB, 70 MB por default).
+ * y con límite AUDIO_MAX_MB).
  * `url` puede ser un link de TikTok/YouTube/Instagram/Facebook/
  * Pinterest, o un texto libre para buscar en YouTube (ej. "doors
  * soundtrack": se revisan los primeros resultados y se baja el
@@ -627,7 +656,7 @@ async function descargarVideo(url, opciones = {}) {
     // red) sale traducido en la descarga.
     if (esBusq) {
       let entradas = null;
-      try { entradas = await sondarBusqueda(ejecutar, consulta, timeoutMs); } catch { /* respaldo ytsearch1 */ }
+      try { entradas = await sondarBusqueda(ejecutar, consulta, timeoutMs); } catch (err) { console.warn(`[DL] Sonda de búsqueda falló (${(err && err.code) || 'sin código'}); sigo con ytsearch1.`); }
       if (entradas !== null) {
         if (!entradas.length) throw new Error('No encontré nada con esa búsqueda, we. Prueba con otras palabras.');
         const elegido = elegirResultadoBusqueda(entradas, duracionMaximaBusquedaSeg(esAudio, maxMB));
@@ -639,7 +668,7 @@ async function descargarVideo(url, opciones = {}) {
       }
     } else if (plataforma.id !== 'pinterest') {
       let duracionSeg = null;
-      try { duracionSeg = await sondarDuracion(ejecutar, urlYtDlp, timeoutMs); } catch { /* se intenta bajar igual */ }
+      try { duracionSeg = await sondarDuracion(ejecutar, urlYtDlp, timeoutMs); } catch (err) { console.warn(`[DL] Sonda de duración falló (${(err && err.code) || 'sin código'}); intento bajar igual.`); }
       if (duracionSeg !== null && duracionSeg > duracionMaximaDirectaSeg(esAudio, maxMB)) {
         const min = Math.round(duracionSeg / 60);
         throw new Error(esAudio
@@ -706,6 +735,7 @@ async function descargarVideo(url, opciones = {}) {
           '--audio-quality', ligero ? '64K' : '128K',
           '--ffmpeg-location', require('./stickers').binFfmpeg());
       }
+      args.push(...argsJsRuntime());
       // Cookies opcionales para TikTok/IG/FB que piden login.
       args.push(...argsCookies());
       // '--' evita que un link raro se interprete como opción de yt-dlp.
@@ -730,7 +760,7 @@ async function descargarVideo(url, opciones = {}) {
       primerIntento = false;
       try { salida = await ejecutar(construirArgs(modo), timeoutMs); break; }
       catch (err) {
-        const crudo = `${(err && err.stderr) || ''}\n${(err && err.stdout) || ''}\n${(err && err.message) || ''}`;
+        const crudo = textoErrorYtDlp(err);
         const sinFormato = /requested format is not available|format is not available|no video formats/i.test(crudo);
         const muyPesado = esPesado(crudo);
         if (esAudio && !(err && (err.killed || err.signal)) && modo === 'normal' && sinFormato) {
@@ -756,7 +786,7 @@ async function descargarVideo(url, opciones = {}) {
         modo = modo === 'normal' ? 'ligero' : 'extraer-ligero';
         salida = await ejecutar(construirArgs(modo), timeoutMs);
       } catch (err) {
-        const crudo = `${(err && err.stderr) || ''}\n${(err && err.stdout) || ''}\n${(err && err.message) || ''}`;
+        const crudo = textoErrorYtDlp(err);
         if (esPesado(crudo)) throw errorAudioNoCabe();
         throw new Error(traducirError(err, { timeoutMs, maxMB, esAudio }));
       }
@@ -817,7 +847,7 @@ async function descargarVideo(url, opciones = {}) {
 }
 
 // Atajo para !play: igual que descargarVideo pero solo el audio,
-// con límite AUDIO_MAX_MB (70 MB por default).
+// con límite AUDIO_MAX_MB.
 async function descargarAudio(url, opciones = {}) {
   return descargarVideo(url, { ...opciones, audio: true });
 }
@@ -856,7 +886,7 @@ function limpiarDescargasViejas(maxEdadMs = 30 * 60 * 1000) {
 module.exports = {
   PLATAFORMAS, normalizarUrl, detectarPlataforma, esUrlVideo, esBusqueda, mimePorExtension, mimeAudioPorExtension,
   hayCupoDescarga, binYtDlp, versionYtDlp, correrYtDlp, envYtDlp, descargarVideo, descargarAudio, descargarImagenPin, resolverEnlaceCorto,
-  duracionMaximaBusquedaSeg, duracionMaximaDirectaSeg, elegirResultadoBusqueda,
+  duracionMaximaBusquedaSeg, duracionMaximaDirectaSeg, elegirResultadoBusqueda, textoErrorYtDlp, argsJsRuntime,
   decodificarCookiesVariable, prepararCookiesDesdeVariable, argsCookies,
   borrarDescarga, limpiarDescargasViejas,
   HOSTS_IMAGEN, hostPermitido, fetchConTimeout, leerBufferConLimite, leerJsonConLimite, bajarImagenSegura,

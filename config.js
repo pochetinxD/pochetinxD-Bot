@@ -29,7 +29,7 @@ module.exports = {
   DESCARGAS_ENABLED: process.env.DESCARGAS_ENABLED !== 'false',
   // Peso máximo por video. Más grande se rechaza (el disco y
   // el ancho de banda son gratis, pero no infinitos).
-  // Límite de audio para !play (70 MB por default). El video usa
+  // Límite de audio para !play (default 70 MB; en Render va en 60). El video usa
   // DESCARGA_MAX_MB; el audio es más chico y no necesita tanto.
   AUDIO_MAX_MB: Number(process.env.AUDIO_MAX_MB || 70),
   DESCARGA_MAX_MB: Number(process.env.DESCARGA_MAX_MB || 100),
