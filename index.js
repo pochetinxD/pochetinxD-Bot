@@ -38,9 +38,10 @@ const nivelMod = require('./src/level');
 const afkMod = require('./src/afk');
 const { esAntilinkActivo, tieneLink } = require('./src/group');
 const bienvenida = require('./src/bienvenida');
+const botestado = require('./src/botestado');
 const muteados = require('./src/muteados');
 const ajustesMod = require('./src/ajustes');
-const { obtenerMetaGrupo, mismaIdentidad, buscarParticipante, numeroTelefonoDe, remitenteDe } = require('./src/groupmeta');
+const { obtenerMetaGrupo, mismaIdentidad, buscarParticipante, numeroTelefonoDe, remitenteDe, esDuenoDe, esAdminDe } = require('./src/groupmeta');
 const { flushAll } = require('./src/store');
 const { borrarDescarga, mimePorExtension, binYtDlp, versionYtDlp, limpiarDescargasViejas } = require('./src/descargas');
 const { binFfmpeg, versionFfmpeg } = require('./src/stickers');
@@ -334,11 +335,16 @@ async function conectar() {
         // de teléfono; si no viene, el ID tal cual.
         const sender = remitenteDe(msg.key) || jid;
         const numeroSender = sender.split('@')[0].split(':')[0];
-        // mismaIdentidad compara @lid y @s.whatsapp.net (ver groupmeta.js):
-        // si el dueño manda en @lid, igual se le reconoce.
-        // fromMe = lo mandó la propia cuenta del bot, o sea el dueño.
-        // (En privado el jid es el del OTRO, así que sin esto no se reconocía.)
-        const esDueno = !!msg.key.fromMe || mismaIdentidad(sender, config.OWNER_NUMBER);
+        // Clave canónica del chat para !bot on/off: un privado en
+        // @lid y el mismo en @s.whatsapp.net son UN chat (el puente
+        // viene en remoteJidAlt), no dos estados partidos.
+        const claveChat = botestado.claveChatDe(msg.key) || jid;
+        // Dueño ANTES de pedir metadatos (salida de emergencia de
+        // !bot on: si groupMetadata falla, el dueño no queda
+        // bloqueado): fromMe (la propia cuenta del bot) o su
+        // teléfono en la clave. Si solo trae @lid, el participante
+        // del grupo lo puentea más abajo, tras los metadatos.
+        let esDueno = esDuenoDe(msg.key, null, config.OWNER_NUMBER);
 
         // Texto una sola vez (antes se extraía dos veces por mensaje).
         const textoCrudo = extraerTexto(msg);
@@ -352,25 +358,42 @@ async function conectar() {
         // a sí mismas ni le farmean XP al dueño.
         if (msg.key.fromMe && (!esDueno || !esComando)) continue;
 
+        // Bot apagado en este chat (!bot off): silencio total.
+        // No antispam, no XP, no AFK, no comandos: lo único que
+        // pasa es !bot on para prenderlo de vuelta (commands.js
+        // revisa que lo pida un admin o el dueño; en privado,
+        // solo el dueño).
+        const botApagado = !botestado.estaPrendido(claveChat);
+        if (botestado.silencioTotal(claveChat, textoCrudo, config.PREFIX)) continue;
+        // Con el bot apagado solo puede llegar !bot on: no pasa por
+        // antispam/mute/antilink/XP/AFK (silencio total, ni farmea
+        // nivel), y si no es admin/dueño commands.js lo ignora en
+        // silencio. El dueño ni necesita metadatos para prenderlo.
+        const esBotOnApagado = botApagado && botestado.esComandoBotOn(textoCrudo, config.PREFIX);
+
         // ¿Hace falta saber quién es admin? Solo si es un comando,
         // si el antilink está activo en este grupo, o si el modo
         // GROUP_ONLY_ADMINS está prendido. Antes se pedía
         // groupMetadata() en CADA mensaje de grupo: ahora se pide
         // solo cuando hace falta y con caché de 45s (groupmeta.js).
-        const antilinkActivo = isGroup && !esDueno && esAntilinkActivo(jid);
-        const necesitaMeta = isGroup && (esComando || antilinkActivo || config.GROUP_ONLY_ADMINS);
+        let antilinkActivo = isGroup && !esDueno && !esBotOnApagado && esAntilinkActivo(jid);
+        const necesitaMeta = isGroup && !(esBotOnApagado && esDueno)
+          && (esComando || antilinkActivo || config.GROUP_ONLY_ADMINS);
         let isAdmin = false;
         let isBotAdmin = false;
         let metaGrupo = null;
         if (necesitaMeta) {
           try {
             metaGrupo = await obtenerMetaGrupo(sock, jid);
-            // buscarParticipante compara por id, lid, jid o phoneNumber:
-            // el admin se reconoce aunque el grupo use @lid.
-            const part = buscarParticipante(metaGrupo.participants, sender);
-            isAdmin = part?.admin === 'admin' || part?.admin === 'superadmin';
-            const botPart = buscarParticipante(metaGrupo.participants, sock.user?.id);
-            isBotAdmin = botPart?.admin === 'admin' || botPart?.admin === 'superadmin';
+            // Admin/dueño por cualquier identidad del participante
+            // (id @lid o teléfono, lid, jid, phoneNumber): se
+            // reconocen aunque el grupo use @lid y el mensaje traiga
+            // la otra forma; el dueño @lid no-admin también.
+            isAdmin = esAdminDe(metaGrupo.participants, msg.key)
+              || esAdminDe(metaGrupo.participants, sender);
+            isBotAdmin = esAdminDe(metaGrupo.participants, sock.user?.id);
+            if (!esDueno) esDueno = esDuenoDe(msg.key, metaGrupo.participants, config.OWNER_NUMBER);
+            if (esDueno) antilinkActivo = false;
           } catch { /* si falla, se trata como no-admin */ }
         }
 
@@ -385,7 +408,7 @@ async function conectar() {
         // prendido, cada grupo usa sus ajustes (!ajuste): límites
         // propios y hasta apagar su antispam (la blocklist de
         // arriba vale igual). En privado van los defaults globales.
-        if (config.ANTISPAM_ENABLED) {
+        if (config.ANTISPAM_ENABLED && !esBotOnApagado) {
           const ajustesGrupo = isGroup ? ajustesMod.ajustesEfectivos(jid) : null;
           const revision = revisarMensaje(msg, { isGroup, isAdmin, ajustes: ajustesGrupo });
           if (!revision.allowed) {
@@ -406,7 +429,7 @@ async function conectar() {
         // dueño, y aun así sus mensajes no se borran: el mute es
         // para los demás). El rol solo se consulta cuando hay un
         // mute activo, para no pedir groupMetadata en cada mensaje.
-        if (isGroup && !esDueno) {
+        if (isGroup && !esDueno && !esBotOnApagado) {
           const hastaMute = muteados.estaMuteado(jid, numeroSender);
           if (hastaMute) {
             let adminAhora = isAdmin;
@@ -436,17 +459,23 @@ async function conectar() {
         }
 
         // 1c) XP por mensaje (sube de nivel aunque no sea comando).
-        const xp = nivelMod.agregarXp(numeroSender);
+        // En chat apagado no suma: el !bot on no farmea nivel.
+        const xp = esBotOnApagado ? { subio: false } : nivelMod.agregarXp(numeroSender);
         const extras = [];
-        if (xp.subio) extras.push(`🎉 ¡Subiste al nivel ${xp.nivel}!`);
+        // Aviso de subida de nivel solo en grupos: en privado no
+        // se mandan mensajes de niveles (el XP se suma igual y
+        // !level sigue respondiendo si lo piden).
+        const avisoNivel = nivelMod.avisoSubidaNivel(xp, jid);
+        if (avisoNivel) extras.push(avisoNivel);
 
         // 1d) AFK: si el que escribe estaba AFK, ya volvió.
         // Y si mencionó a alguien AFK, se le avisa en la respuesta.
-        if (afkMod.quitarAfk(numeroSender)) {
+        // En chat apagado tampoco: silencio total.
+        if (!esBotOnApagado && afkMod.quitarAfk(numeroSender)) {
           extras.push('👋 Ya volviste, ya no estás AFK.');
         }
         const mencionados = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
-        const afkMencionados = afkMod.revisarMenciones(mencionados);
+        const afkMencionados = esBotOnApagado ? [] : afkMod.revisarMenciones(mencionados);
         if (afkMencionados.length) {
           extras.push(afkMencionados.map(a => `😴 @${a.numero} está AFK: ${a.motivo}`).join('\n'));
         }
@@ -454,7 +483,7 @@ async function conectar() {
         // 2) Solo comandos con prefijo. Lo demás se ignora a propósito:
         //    responder a TODO es lo que te marca como bot.
         const respuesta = await procesarComando(textoCrudo, {
-          esDueno, isGroup, isAdmin, isBotAdmin, sender, jid, sock, msg, metaGrupo,
+          esDueno, isGroup, isAdmin, isBotAdmin, sender, jid, claveChat, sock, msg, metaGrupo,
         });
 
         // Si no era comando, solo mandamos los avisos (nivel / AFK), si hay.
@@ -613,6 +642,8 @@ async function conectar() {
   sock.ev.on('group-participants.update', async ({ id, participants, action }) => {
     try {
       if (!id || !id.endsWith('@g.us')) return;
+      // Bot apagado en el grupo: tampoco saluda ni despide.
+      if (!botestado.estaPrendido(id)) return;
       for (const participante of participants || []) {
         // Baileys 7 manda los participantes como objetos Contact
         // ({ id, lid?, phoneNumber? }); en la 6 eran strings JID.

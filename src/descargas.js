@@ -447,7 +447,7 @@ async function descargarImagenPin(urlPin, dirTmp, maxMB, opciones = {}) {
 // el segundo resultado fuera la rola normal de 3 minutos. Ahora
 // la búsqueda pide metadatos de varios resultados (ytsearch5,
 // --flat-playlist --dump-single-json: no baja nada) y elige el
-// primero con duración razonable. En links directos se pregunta
+// de más vistas con duración razonable. En links directos se pregunta
 // la duración antes de bajar (--skip-download --print duration)
 // y si ni en lo más ligero cabe, se avisa sin gastar la descarga
 // completa. Si la sonda de metadatos falla (bloqueo anti-bot,
@@ -475,38 +475,65 @@ function duracionMaximaDirectaSeg(esAudio, maxMB) {
   return Math.floor((maxMB * 1024 * 8) / 64);
 }
 
-// Elige el primer resultado con duración conocida y razonable.
-// Lives (sin duración o is_live) y mixes larguísimos se saltan.
-// Devuelve { url, duracionSeg } o null si ninguno sirve; si
-// ningún resultado trae duración, devuelve el primero (sin datos
-// no se inventa un rechazo: se intenta como antes).
+// Elige entre los primeros resultados el de MÁS VISTAS que
+// cumpla la duración razonable (Alan: que no baje "lo que le
+// salga de los huevos", sino el que tiene más vistas). La
+// duración manda sobre las vistas, en dos pisos como antes:
+// primero las rolas normales (<=20 min, o menos si el límite de
+// MB no deja ni eso: piso = min(20 min, máximo que cabe)) y solo
+// si no hay, los
+// que apenas caben en el límite; dentro del piso gana el de
+// más view_count, y sin view_count (la sonda a veces no lo
+// trae) se cae al comportamiento anterior: el primero del piso.
+// Lives (is_live) y mixes larguísimos se saltan aunque tengan
+// millones de vistas. Devuelve { url, duracionSeg, vistas } o
+// null si ninguno sirve; si ningún resultado trae duración, se
+// elige igual por vistas entre los que no son live, y sin
+// vistas el primero (sin datos no se inventa un rechazo).
 function elegirResultadoBusqueda(entradas, maxDurSeg) {
   if (!Array.isArray(entradas) || !entradas.length) return null;
+  const candidatos = [];
   let hayDuracionConocida = false;
-  let primerRazonable = null;
   for (const e of entradas) {
     if (!e || typeof e !== 'object') continue;
-    const dur = Number(e.duration);
     const id = typeof e.id === 'string' && /^[A-Za-z0-9_-]{6,20}$/.test(e.id) ? e.id : null;
     const url = id ? `https://www.youtube.com/watch?v=${id}`
       : (typeof e.url === 'string' && detectarPlataforma(e.url) ? normalizarUrl(e.url) : null);
-    if (!url) continue;
-    if (e.is_live || !Number.isFinite(dur) || dur <= 0) continue;
-    hayDuracionConocida = true;
-    // Preferencia: una rola normal (<=20 min) gana sobre un mix
-    // que apenas cabe en el límite, aunque salga después.
-    if (dur <= Math.min(20 * 60, maxDurSeg)) return { url, duracionSeg: dur };
-    if (dur <= maxDurSeg && !primerRazonable) primerRazonable = { url, duracionSeg: dur };
+    if (!url || e.is_live) continue;
+    const dur = Number(e.duration);
+    // view_count null/ausente/'' es "sin dato", NO cero vistas:
+    // Number(null) es 0 y un sin-dato no debe empatar/ganar como
+    // 0 contra un resultado con vistas reales (ni siquiera 0).
+    const vistasCrudas = (e.view_count === null || e.view_count === undefined
+      || e.view_count === '' || typeof e.view_count === 'boolean')
+      ? NaN : Number(e.view_count);
+    const vistas = Number.isFinite(vistasCrudas) && vistasCrudas >= 0 ? vistasCrudas : null;
+    if (Number.isFinite(dur) && dur > 0) {
+      hayDuracionConocida = true;
+      if (dur > maxDurSeg) continue; // larguísimo: ni con más vistas
+      candidatos.push({ url, duracionSeg: dur, vistas });
+    } else if (!hayDuracionConocida) {
+      // Sin duración conocida todavía: candidato de respaldo,
+      // solo vale si al final ningún resultado trajo duración.
+      candidatos.push({ url, duracionSeg: null, vistas });
+    }
   }
-  if (primerRazonable) return primerRazonable;
-  if (hayDuracionConocida) return null; // todos larguísimos
-  const primero = entradas.find((e) => e && typeof e === 'object'
-    && ((typeof e.id === 'string' && /^[A-Za-z0-9_-]{6,20}$/.test(e.id))
-      || (typeof e.url === 'string' && detectarPlataforma(e.url))));
-  if (!primero) return null;
-  const url = /^[A-Za-z0-9_-]{6,20}$/.test(primero.id || '')
-    ? `https://www.youtube.com/watch?v=${primero.id}` : normalizarUrl(primero.url);
-  return { url, duracionSeg: null };
+  if (!candidatos.length) return null;
+  const conDuracion = candidatos.filter((c) => c.duracionSeg !== null);
+  if (hayDuracionConocida && !conDuracion.length) return null; // todos larguísimos
+  const pool = conDuracion.length ? conDuracion : candidatos;
+  const cortos = pool.filter((c) => c.duracionSeg !== null
+    && c.duracionSeg <= Math.min(20 * 60, maxDurSeg));
+  const piso = cortos.length ? cortos : pool;
+  // Más vistas gana; empate o sin vistas, el primero del piso
+  // (orden de relevancia de YouTube, como antes).
+  let elegido = piso[0];
+  for (const c of piso.slice(1)) {
+    if (c.vistas !== null && (elegido.vistas === null || c.vistas > elegido.vistas)) {
+      elegido = c;
+    }
+  }
+  return elegido;
 }
 
 // Cookies desde variable secreta (COOKIES_YOUTUBE): en hosts con
@@ -606,7 +633,7 @@ async function sondarDuracion(ejecutar, url, timeoutMs) {
  * `url` puede ser un link de TikTok/YouTube/Instagram/Facebook/
  * Pinterest, o un texto libre para buscar en YouTube (ej. "doors
  * soundtrack": se revisan los primeros resultados y se baja el
- * primero con duración razonable, no un mix de horas). Los pins
+ * de más vistas con duración razonable, no un mix de horas). Los pins
  * de Pinterest sin video se bajan como imagen (foto del pin).
  * Devuelve { ruta, plataforma, tamanoMB, extension, mimetype,
  * consulta, esImagen } (consulta solo en modo búsqueda, esImagen
@@ -648,9 +675,9 @@ async function descargarVideo(url, opciones = {}) {
   descargasActivas++;
   let dirTmp = null;
   try {
-    // Duración antes de bajar: en búsqueda se elige el primer
-    // resultado razonable entre varios (no el mix de horas que
-    // salga primero); en link directo se avisa claro si ni en lo
+    // Duración antes de bajar: en búsqueda se elige el de más
+    // vistas entre los primeros con duración razonable (no el
+    // mix de horas que salga primero); en link directo se avisa claro si ni en lo
     // más ligero cabe, sin gastar la descarga completa. Si la
     // sonda falla, se sigue como antes y el error real (anti-bot,
     // red) sale traducido en la descarga.

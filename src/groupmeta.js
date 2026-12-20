@@ -184,8 +184,31 @@ function remitenteDe(clave) {
   return telefono || clave.participant || clave.remoteJid || '';
 }
 
+// ¿El remitente es el dueño? Tres vías, en orden: fromMe (la
+// propia cuenta del bot, sin necesitar metadatos: es la salida de
+// emergencia de !bot on si groupMetadata falla), el teléfono en
+// la clave del mensaje (participantAlt/remoteJidAlt incluidos), o
+// el participante del grupo que puentea su @lid con el teléfono
+// del dueño (dueño no-admin llegando solo como @lid).
+function esDuenoDe(clave, participantes, numeroDueno) {
+  if (clave && typeof clave === 'object' && clave.fromMe) return true;
+  if (!numeroDueno) return false;
+  if (mismaIdentidad(clave, numeroDueno)) return true;
+  const part = participantes ? buscarParticipante(participantes, clave) : null;
+  return !!part && mismaIdentidad(part, numeroDueno);
+}
+
+// ¿El remitente es admin del grupo? Se busca su participante por
+// cualquier identidad (id @lid o @s.whatsapp.net, lid, jid,
+// phoneNumber): el admin se reconoce aunque el grupo use @lid y
+// el mensaje traiga la otra forma.
+function esAdminDe(participantes, identidad) {
+  const part = buscarParticipante(participantes, identidad);
+  return part?.admin === 'admin' || part?.admin === 'superadmin';
+}
+
 module.exports = {
   obtenerMetaGrupo, tamanoCache, limpiarCache,
   digitosDe, identidadesDe, mismaIdentidad, buscarParticipante, numeroTelefonoDe,
-  remitenteDe,
+  remitenteDe, esDuenoDe, esAdminDe,
 };

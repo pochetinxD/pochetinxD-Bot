@@ -47,6 +47,20 @@ function agregarXp(numero) {
   return { xp: u.xp, nivel: u.level, subio: u.level > antes };
 }
 
+// Aviso automático de subida de nivel: solo en grupos. En
+// privado el bot no manda mensajes de niveles (decisión de
+// Alan); el XP se sigue sumando igual y !level/!nivel en
+// privado sigue respondiendo cuando el usuario lo pide.
+// Devuelve el texto del aviso o null si no toca avisar.
+function avisoSubidaNivel(xp, chat) {
+  // chat: jid del chat (solo @g.us es grupo; privado @lid/
+  // @s.whatsapp.net y status@broadcast quedan fuera) o el
+  // booleano isGroup de antes.
+  const esGrupo = typeof chat === 'string' ? chat.endsWith('@g.us') : !!chat;
+  if (!esGrupo || !xp || !xp.subio) return null;
+  return `🎉 ¡Subiste al nivel ${xp.nivel}!`;
+}
+
 function datos(numero) {
   return usuario(estado(), numero);
 }
@@ -68,4 +82,4 @@ function textoNivel(numero) {
   ].join('\n');
 }
 
-module.exports = { agregarXp, datos, textoNivel, nivelPara, xpParaNivel };
+module.exports = { agregarXp, datos, textoNivel, nivelPara, xpParaNivel, avisoSubidaNivel };

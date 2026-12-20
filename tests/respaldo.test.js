@@ -353,3 +353,29 @@ describe('respaldo: !restaurar pide buffer y deja copia previa', () => {
     assert.equal(fs.existsSync(path.join(dir, 'level.json.previo.bak')), false);
   });
 });
+
+describe('respaldo: viejo sin bot.json y envío con bot apagado', () => {
+  it('un respaldo viejo sin bot.json restaura bien y no toca el estado del bot', () => {
+    const guardados = [];
+    const viejo = {
+      app: 'pochetinxd-bot', version: 1,
+      archivos: { 'economy.json': { a: { coins: 3 } }, 'level.json': { a: { level: 1 } } },
+    };
+    const r = respaldo.restaurarRespaldo(viejo, (n, datos) => guardados.push(n));
+    assert.equal(r.ok, true);
+    assert.deepEqual(guardados, ['economy.json', 'level.json']); // bot.json ni se menciona
+  });
+
+  it('enviarRespaldo no depende del estado !bot on/off', async () => {
+    const dir = dirTemp();
+    escribir(dir, 'bot.json', { chats: { '777@g.us': { on: false } } });
+    escribir(dir, 'economy.json', { a: { coins: 1 } });
+    const enviados = [];
+    const sockFalso = { sendMessage: async (jid, msg) => { enviados.push([jid, msg]); } };
+    const r = await respaldo.enviarRespaldo(sockFalso, 'auto', dir);
+    assert.equal(r.ok, true);
+    assert.equal(enviados.length, 1);
+    const bundle = JSON.parse(enviados[0][1].document.toString('utf8'));
+    assert.equal(bundle.archivos['bot.json'].chats['777@g.us'].on, false);
+  });
+});

@@ -7,8 +7,8 @@
 // los datos vuelven.
 //
 // Qué se respalda: SOLO los datos de data/ (monedas, niveles,
-// gacha, AFK, avisos, antilink, bienvenida, muteados y ajustes
-// por grupo). NUNCA auth_info/ (la sesión de
+// gacha, AFK, avisos, antilink, bienvenida, muteados, ajustes
+// por grupo y bot prendido/apagado por chat). NUNCA auth_info/ (la sesión de
 // WhatsApp): ese archivo es la llave de la cuenta, si se filtra
 // te roban el WhatsApp. Si el host borra el disco, la sesión se
 // pierde igual y toca volver a vincular con código; el respaldo
@@ -29,6 +29,7 @@ const store = require('./store');
 // nombre se rechaza al restaurar.
 const ARCHIVOS_RESPALDO = [
   'afk.json',
+  'bot.json',
   'ajustes.json',
   'antilink.json',
   'bienvenida.json',

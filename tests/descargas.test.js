@@ -1011,3 +1011,89 @@ test('argsJsRuntime: con Node >=22 habilita node explícito para yt-dlp', () => 
     assert.deepEqual(d.argsJsRuntime(), []);
   }
 });
+
+test('elegirResultadoBusqueda: entre los primeros gana el de más vistas', () => {
+  const elegido = d.elegirResultadoBusqueda([
+    { id: 'pocovisto12', duration: 187, view_count: 1000 },
+    { id: 'muyvisto123', duration: 200, view_count: 5000000 },
+    { id: 'mediovisto1', duration: 190, view_count: 50000 },
+  ], 3840);
+  assert.equal(elegido.url, 'https://www.youtube.com/watch?v=muyvisto123');
+  assert.equal(elegido.vistas, 5000000);
+});
+
+test('elegirResultadoBusqueda: las vistas no le ganan a la duración', () => {
+  // Mix de 60 min con millones de vistas vs rola corta: gana la
+  // corta (piso <=20 min), y un larguísimo ni entra aunque sea
+  // el más visto de todos.
+  const elegido = d.elegirResultadoBusqueda([
+    { id: 'mixlargo123', duration: 3600, view_count: 99999999 },
+    { id: 'rolacorta12', duration: 187, view_count: 10 },
+  ], 3840);
+  assert.equal(elegido.url, 'https://www.youtube.com/watch?v=rolacorta12');
+  assert.equal(d.elegirResultadoBusqueda([
+    { id: 'mixlargo123', duration: 7200, view_count: 99999999 },
+  ], 3840), null);
+  // Sin rola corta, entre los que apenas caben gana el más visto.
+  const soloMixes = d.elegirResultadoBusqueda([
+    { id: 'mixlargo123', duration: 3600, view_count: 100 },
+    { id: 'mixlargo456', duration: 3500, view_count: 200 },
+  ], 3840);
+  assert.equal(soloMixes.url, 'https://www.youtube.com/watch?v=mixlargo456');
+});
+
+test('elegirResultadoBusqueda: sin view_count cae al primero del piso, como antes', () => {
+  const elegido = d.elegirResultadoBusqueda([
+    { id: 'primero1234', duration: 187 },
+    { id: 'segundo1234', duration: 200 },
+  ], 3840);
+  assert.equal(elegido.url, 'https://www.youtube.com/watch?v=primero1234');
+  // Empate de vistas: el primero (orden de relevancia).
+  const empate = d.elegirResultadoBusqueda([
+    { id: 'primero1234', duration: 187, view_count: 500 },
+    { id: 'segundo1234', duration: 200, view_count: 500 },
+  ], 3840);
+  assert.equal(empate.url, 'https://www.youtube.com/watch?v=primero1234');
+  // Sin duraciones pero con vistas: el más visto que no sea live.
+  const sinDuracion = d.elegirResultadoBusqueda([
+    { id: 'pocovisto12', duration: null, view_count: 5 },
+    { id: 'envivo12345', duration: null, view_count: 999999, is_live: true },
+    { id: 'muyvisto123', duration: null, view_count: 5000 },
+  ], 3840);
+  assert.equal(sinDuracion.url, 'https://www.youtube.com/watch?v=muyvisto123');
+});
+
+test('elegirResultadoBusqueda: view_count null no gana como 0 contra vistas reales', () => {
+  // Sin dato primero, 0 vistas reales después: gana el de dato real.
+  const mixto = d.elegirResultadoBusqueda([
+    { id: 'sindato1234', duration: 187, view_count: null },
+    { id: 'cerovistas1', duration: 190, view_count: 0 },
+  ], 3840);
+  assert.equal(mixto.url, 'https://www.youtube.com/watch?v=cerovistas1');
+  // Sin dato contra vistas reales: gana el de vistas, venga donde venga.
+  const mixto2 = d.elegirResultadoBusqueda([
+    { id: 'sindato1234', duration: 187 },
+    { id: 'convisitas1', duration: 190, view_count: 10 },
+    { id: 'sindato5678', duration: 180, view_count: '' },
+  ], 3840);
+  assert.equal(mixto2.url, 'https://www.youtube.com/watch?v=convisitas1');
+  // Ninguno trae vistas: primero del piso, como antes.
+  const ninguno = d.elegirResultadoBusqueda([
+    { id: 'primero1234', duration: 187, view_count: null },
+    { id: 'segundo1234', duration: 190 },
+  ], 3840);
+  assert.equal(ninguno.url, 'https://www.youtube.com/watch?v=primero1234');
+  assert.equal(ninguno.vistas, null);
+});
+
+test('elegirResultadoBusqueda: piso corto = min(20 min, máximo que cabe según MB)', () => {
+  // AUDIO_MAX_MB chico (10 MB -> ~10.6 min a 128 kbps): una de
+  // 15 min ni entra aunque sea la más vista; gana la que cabe.
+  const maxSeg = d.duracionMaximaBusquedaSeg(true, 10);
+  assert.equal(maxSeg, 640);
+  const elegido = d.elegirResultadoBusqueda([
+    { id: 'quincemin12', duration: 900, view_count: 9999999 },
+    { id: 'nuevemin123', duration: 540, view_count: 10 },
+  ], maxSeg);
+  assert.equal(elegido.url, 'https://www.youtube.com/watch?v=nuevemin123');
+});

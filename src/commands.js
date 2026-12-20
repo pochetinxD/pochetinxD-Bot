@@ -36,6 +36,7 @@ const afk = require('./afk');
 const grupo = require('./group');
 const ajustes = require('./ajustes');
 const bienvenida = require('./bienvenida');
+const botestado = require('./botestado');
 const muteados = require('./muteados');
 const { mismaIdentidad } = require('./groupmeta');
 const respaldo = require('./respaldo');
@@ -104,6 +105,7 @@ function menuTexto() {
     `${PREFIX}bye on/off — despedir al que sale`,
     `${PREFIX}setwelcome / ${PREFIX}setbye <texto> — cambiar los textos (@usuario, @grupo)`,
     `${PREFIX}viewconf — ver bienvenida, despedida, antilink y ajustes`,
+    `${PREFIX}bot on/off — prender/apagar el bot en este grupo (solo admins)`,
     '',
     '🤖 *Bot*',
     `${PREFIX}ping — pong, para probar que ando vivo`,
@@ -228,10 +230,64 @@ async function procesarComando(texto, ctx = {}) {
   const args = partes.slice(1);
   const numero = numeroDe(ctx.sender);
 
+  // Bot apagado en este chat (!bot off): se ignora TODO comando
+  // excepto !bot on, que es la única forma de prenderlo de
+  // vuelta (admins del grupo o el dueño; en privado, el dueño).
+  // index.js corta antes además el resto (antispam, XP,
+  // bienvenida), esto es la segunda barrera.
+  // Clave canónica del chat (@lid/@s.whatsapp.net = mismo privado).
+  const claveChat = ctx.claveChat || ctx.jid;
+  if (claveChat && !botestado.estaPrendido(claveChat)
+    && !botestado.esComandoBotOn(texto, PREFIX)) {
+    return null;
+  }
+
   switch (cmd) {
     // ---- Bot / principal ----
     case 'ping':
       return 'pong 🏓';
+
+    // ---- Prender/apagar el bot en este chat ----
+    // En grupo lo cambian los admins o el dueño; en privado
+    // solo el dueño (es su número). Apagado, el único comando
+    // que pasa es !bot on (ver el corte arriba e index.js).
+    case 'bot': {
+      const sub = (args[0] || '').toLowerCase();
+      const donde = ctx.isGroup ? 'este grupo' : 'este chat';
+      const prendidoAhora = botestado.estaPrendido(claveChat);
+      if (!sub) {
+        const prendido = prendidoAhora;
+        return `🤖 Bot en ${donde}: ${prendido ? 'prendido ✅' : 'apagado ❌'}. Usa ${PREFIX}bot on/off para cambiarlo${ctx.isGroup ? ' (solo admins)' : ' (solo el dueño)'}.`;
+      }
+      if (!['on', 'off', 'encender', 'apagar'].includes(sub)) {
+        return `Uso: ${PREFIX}bot on para prenderlo o ${PREFIX}bot off para apagarlo en ${donde}, we. Sin argumento te digo el estado.`;
+      }
+      const autorizado = ctx.isGroup ? (ctx.isAdmin || esDueno) : esDueno;
+      if (!autorizado) {
+        // Silencio total: con el bot apagado, un no autorizado que
+        // manda !bot on se ignora sin respuesta (solo log). El
+        // rechazo con mensaje solo sale si el bot está prendido.
+        if (!prendidoAhora) {
+          console.log(`[BOT] !bot on de no autorizado ignorado en silencio en ${donde}.`);
+          return null;
+        }
+        return ctx.isGroup
+          ? 'Eso solo lo hacen los admins del grupo, we.'
+          : 'En privado eso solo lo hace el dueño, we.';
+      }
+      if (!claveChat) return 'Sin conexión a WhatsApp, no puedo hacer eso ahorita.';
+      const prender = sub === 'on' || sub === 'encender';
+      const yaEstaba = prendidoAhora === prender;
+      botestado.ponerBot(claveChat, prender);
+      if (prender) {
+        return yaEstaba
+          ? `🤖 El bot ya estaba prendido en ${donde}, we.`
+          : `🤖 Bot prendido en ${donde}. Ya respondo comandos otra vez.`;
+      }
+      return yaEstaba
+        ? `🤖 El bot ya estaba apagado en ${donde}, we.`
+        : `🤖 Bot apagado en ${donde}. Ignoraré todo hasta que un ${ctx.isGroup ? 'admin' : 'dueño'} mande ${PREFIX}bot on.`;
+    }
 
     case 'help':
     case 'menu':
@@ -248,8 +304,8 @@ async function procesarComando(texto, ctx = {}) {
     case 'descargar': {
       if (!config.DESCARGAS_ENABLED) return 'Las descargas están apagadas por el momento, we.';
       // Acepta link o texto libre: con texto busca en YouTube y
-      // baja el primer resultado con duración razonable (no un
-      // mix de horas: ver sondarBusqueda en descargas.js).
+      // baja el resultado con más vistas entre los primeros con
+      // duración razonable (ver sondarBusqueda en descargas.js).
       const entrada = args.join(' ').trim();
       if (!entrada) return `Pásame el link o lo que quieres buscar, we. Ejemplos: ${PREFIX}${cmd} https://www.tiktok.com/@alguien/video/123 o ${PREFIX}${cmd} doors soundtrack`;
       const busq = esBusqueda(entrada);
@@ -826,7 +882,8 @@ async function procesarComando(texto, ctx = {}) {
       const err = soloAdmin(ctx); if (err) return err;
       // Bienvenida/despedida/antilink + ajustes en compacto
       // (el detalle con rangos y uso sale en !ajustes).
-      return `${bienvenida.verConfig(ctx.jid, grupo.esAntilinkActivo(ctx.jid))}\n\n${ajustes.textoAjustes(ctx.jid, { compacto: true })}`;
+      const estadoBot = `🤖 Bot en este grupo: ${botestado.estaPrendido(ctx.claveChat || ctx.jid) ? 'prendido ✅' : 'apagado ❌'} (${PREFIX}bot on/off)`;
+      return `${estadoBot}\n\n${bienvenida.verConfig(ctx.jid, grupo.esAntilinkActivo(ctx.jid))}\n\n${ajustes.textoAjustes(ctx.jid, { compacto: true })}`;
     }
 
     // ---- Mute por tiempo (solo admins) ----

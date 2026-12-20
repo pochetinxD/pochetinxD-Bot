@@ -292,7 +292,7 @@ describe('comandos de grupo v1.1.2 (!del, bienvenida, mute)', () => {
 
   after(() => {
     store.clearCache();
-    for (const nombre of ['bienvenida.json', 'muteados.json']) {
+    for (const nombre of ['bienvenida.json', 'muteados.json', 'bot.json']) {
       try { fs.unlinkSync(path.join(store.DATA_DIR, nombre)); } catch { /* no existía */ }
     }
   });
@@ -418,3 +418,192 @@ describe('comandos de grupo v1.1.2 (!del, bienvenida, mute)', () => {
   });
 });
 
+
+// !bot on/off por chat + aviso de nivel solo en grupos.
+describe('!bot on/off y niveles en privado', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { after } = require('node:test');
+  const botestado = require('../src/botestado');
+  const nivel = require('../src/level');
+  const respaldo = require('../src/respaldo');
+
+  const GID_BOT = '7777777777-3333333333@g.us';
+  const PRIVADO = '5214444444444@s.whatsapp.net';
+  const ADMIN = '5212222222222@s.whatsapp.net';
+  const NORMAL = '5213333333333@s.whatsapp.net';
+
+  const ctxGrupo = (extra = {}) => ({
+    jid: GID_BOT, sender: ADMIN, esDueno: false, isGroup: true,
+    isAdmin: true, isBotAdmin: true, sock: {}, msg: {}, ...extra,
+  });
+  const ctxPrivado = (extra = {}) => ({
+    jid: PRIVADO, sender: PRIVADO, esDueno: false, isGroup: false,
+    isAdmin: false, isBotAdmin: false, sock: {}, msg: {}, ...extra,
+  });
+
+  after(() => {
+    store.clearCache();
+    try { fs.unlinkSync(path.join(store.DATA_DIR, 'bot.json')); } catch { /* no existía */ }
+  });
+
+  it('el menú incluye !bot on/off y bot.json entra en el respaldo', async () => {
+    const menu = await procesarComando('!menu', {});
+    assert.ok(menu.text.includes('!bot on/off'), 'el menú debería incluir !bot on/off');
+    assert.ok(respaldo.ARCHIVOS_RESPALDO.includes('bot.json'));
+  });
+
+  it('por defecto prendido; !bot sin argumento dice el estado', async () => {
+    assert.equal(botestado.estaPrendido(GID_BOT), true);
+    assert.match(await procesarComando('!bot', ctxGrupo()), /prendido/);
+    assert.equal(await procesarComando('!ping', ctxGrupo()), 'pong 🏓');
+  });
+
+  it('en grupo solo admins o el dueño apagan; apagado ignora todo menos !bot on', async () => {
+    const rNoAdmin = await procesarComando('!bot off', ctxGrupo({ sender: NORMAL, isAdmin: false }));
+    assert.match(rNoAdmin, /solo lo hacen los admins/);
+    assert.equal(botestado.estaPrendido(GID_BOT), true);
+
+    assert.match(await procesarComando('!bot off', ctxGrupo()), /apagado/);
+    assert.equal(botestado.estaPrendido(GID_BOT), false);
+    // Apagado: ni ping, ni menú, ni !bot de estado.
+    assert.equal(await procesarComando('!ping', ctxGrupo()), null);
+    assert.equal(await procesarComando('!menu', ctxGrupo()), null);
+    assert.equal(await procesarComando('!bot', ctxGrupo()), null);
+    // Un no-admin no lo puede prender, y en silencio total: ni
+    // respuesta de rechazo (solo log); el rechazo con mensaje
+    // solo sale con el bot prendido (arriba, !bot off de no-admin).
+    assert.equal(
+      await procesarComando('!bot on', ctxGrupo({ sender: NORMAL, isAdmin: false })),
+      null,
+    );
+    assert.equal(botestado.estaPrendido(GID_BOT), false);
+    // ...pero el dueño sí, aunque no sea admin del grupo.
+    assert.match(
+      await procesarComando('!bot on', ctxGrupo({ esDueno: true, isAdmin: false })),
+      /prendido/,
+    );
+    assert.equal(await procesarComando('!ping', ctxGrupo()), 'pong 🏓');
+    // Prenderlo ya prendido avisa y no rompe nada.
+    assert.match(await procesarComando('!bot on', ctxGrupo()), /ya estaba prendido/);
+  });
+
+  it('en privado solo el dueño cambia el estado', async () => {
+    assert.match(await procesarComando('!bot off', ctxPrivado()), /solo lo hace el dueño/);
+    assert.equal(botestado.estaPrendido(PRIVADO), true);
+
+    assert.match(await procesarComando('!bot off', ctxPrivado({ esDueno: true })), /apagado/);
+    assert.equal(await procesarComando('!ping', ctxPrivado()), null);
+    // No-dueño con !bot on en privado apagado: silencio, sin rechazo.
+    assert.equal(await procesarComando('!bot on', ctxPrivado()), null);
+    assert.match(await procesarComando('!bot on', ctxPrivado({ esDueno: true })), /prendido/);
+    assert.equal(await procesarComando('!ping', ctxPrivado()), 'pong 🏓');
+  });
+
+  it('!bot con argumento raro explica el uso; esComandoBotOn detecta el único que pasa', async () => {
+    assert.match(await procesarComando('!bot xyz', ctxGrupo()), /Uso:/);
+    assert.equal(botestado.esComandoBotOn('!bot on', '!'), true);
+    assert.equal(botestado.esComandoBotOn('!bot encender', '!'), true);
+    assert.equal(botestado.esComandoBotOn('!bot off', '!'), false);
+    assert.equal(botestado.esComandoBotOn('!ping', '!'), false);
+    assert.equal(botestado.esComandoBotOn('bot on', '!'), false);
+  });
+
+  it('privado @lid y @s.whatsapp.net son el mismo chat (clave canónica)', async () => {
+    const LID = '123456789012345@lid';
+    const TEL = '5215555555555@s.whatsapp.net';
+    // Apagado llegando como @lid (con puente al teléfono)...
+    const claveLid = { remoteJid: LID, remoteJidAlt: TEL };
+    assert.equal(botestado.claveChatDe(claveLid), TEL);
+    botestado.ponerBot(claveLid, false);
+    // ...se ve apagado llegando como teléfono, y viceversa.
+    assert.equal(botestado.estaPrendido(TEL), false);
+    assert.equal(botestado.estaPrendido({ remoteJid: TEL, remoteJidAlt: LID }), false);
+    assert.equal(botestado.estaPrendido(LID), false);
+    // Prender por teléfono espeja al alias: un solo estado.
+    botestado.ponerBot(TEL, true);
+    assert.equal(botestado.estaPrendido(claveLid), true);
+    // Sin puente no se inventa: @lid solo es su propia clave.
+    assert.equal(botestado.claveChatDe({ remoteJid: LID }), LID);
+    // Grupo y dispositivo: grupo tal cual, :dispositivo se quita.
+    assert.equal(botestado.claveChatDe({ remoteJid: GID_BOT }), GID_BOT);
+    assert.equal(botestado.claveChatDe('5215555555555:12@s.whatsapp.net'), TEL);
+  });
+
+  it('dueño no-admin llegando como @lid prende el grupo apagado', async () => {
+    const { esDuenoDe, esAdminDe } = require('../src/groupmeta');
+    const DUENO = '5216560000000';
+    const LID_DUENO = '999888777666555@lid';
+    // Participante puente: id @lid, phoneNumber del dueño, NO admin.
+    const participantes = [
+      { id: LID_DUENO, lid: LID_DUENO, phoneNumber: `${DUENO}@s.whatsapp.net`, admin: null },
+      { id: ADMIN, lid: '111222333444555@lid', phoneNumber: ADMIN, admin: 'admin' },
+    ];
+    const clave = { remoteJid: GID_BOT, participant: LID_DUENO };
+    assert.equal(esDuenoDe(clave, null, DUENO), false); // sin puente no se inventa
+    assert.equal(esDuenoDe(clave, participantes, DUENO), true);
+    assert.equal(esAdminDe(participantes, clave), false);
+    // Admin reconocido por id @lid y por phoneNumber/teléfono.
+    assert.equal(esAdminDe(participantes, '111222333444555@lid'), true);
+    assert.equal(esAdminDe(participantes, ADMIN), true);
+    // fromMe es dueño sin metadatos (salida de emergencia).
+    assert.equal(esDuenoDe({ fromMe: true, remoteJid: GID_BOT }, null, DUENO), true);
+
+    assert.match(await procesarComando('!bot off', ctxGrupo()), /apagado/);
+    const r = await procesarComando('!BOT  ON', ctxGrupo({
+      sender: LID_DUENO, isAdmin: false, esDueno: esDuenoDe(clave, participantes, DUENO),
+    }));
+    assert.match(r, /prendido/);
+    assert.equal(botestado.estaPrendido(GID_BOT), true);
+  });
+
+  it('variantes de !bot on y caption; silencio total corta antes del XP', async () => {
+    const { extraerTexto } = require('../src/antispam');
+    for (const t of ['!bot on', '!BOT ON', '!bot  on', '!bot encender', '  !bot on  ']) {
+      assert.equal(botestado.esComandoBotOn(t, '!'), true, t);
+    }
+    assert.equal(botestado.esComandoBotOn('!bot apagar', '!'), false);
+    // Caption de foto/video también trae el comando.
+    assert.equal(extraerTexto({ message: { imageMessage: { caption: '!bot on' } } }), '!bot on');
+    assert.equal(extraerTexto({ message: { videoMessage: { caption: '!bot on' } } }), '!bot on');
+    // En chat apagado todo menos !bot on se corta en silencio
+    // (index.js corta ahí: ni antispam ni XP ni AFK).
+    botestado.ponerBot(GID_BOT, false);
+    assert.equal(botestado.silencioTotal(GID_BOT, 'hola', '!'), true);
+    assert.equal(botestado.silencioTotal(GID_BOT, '!ping', '!'), true);
+    assert.equal(botestado.silencioTotal(GID_BOT, '!bot on', '!'), false);
+    botestado.ponerBot(GID_BOT, true);
+    assert.equal(botestado.silencioTotal(GID_BOT, 'hola', '!'), false);
+  });
+
+  it('bot.json corrupto o con forma rara = fail-open prendido', () => {
+    const ruta = path.join(store.DATA_DIR, 'bot.json');
+    fs.writeFileSync(ruta, '{esto no es json');
+    store.clearCache();
+    assert.equal(botestado.estaPrendido(GID_BOT), true);
+    // El corrupto se apartó, no se sobrescribió en silencio.
+    const apartados = fs.readdirSync(store.DATA_DIR).filter((n) => n.startsWith('bot.json.corrupt-'));
+    assert.ok(apartados.length >= 1);
+    for (const n of apartados) fs.unlinkSync(path.join(store.DATA_DIR, n));
+    fs.writeFileSync(ruta, JSON.stringify({ chats: { [GID_BOT]: { on: 'no' } } }));
+    store.clearCache();
+    assert.equal(botestado.estaPrendido(GID_BOT), true); // solo false explícito apaga
+    fs.writeFileSync(ruta, JSON.stringify({ chats: 'basura' }));
+    store.clearCache();
+    assert.equal(botestado.estaPrendido(GID_BOT), true);
+    botestado.ponerBot(GID_BOT, true);
+  });
+
+  it('aviso de subida de nivel solo en grupos; !level en privado sigue respondiendo', async () => {
+    assert.equal(nivel.avisoSubidaNivel({ subio: true, nivel: 3 }, false), null);
+    assert.match(nivel.avisoSubidaNivel({ subio: true, nivel: 3 }, true), /nivel 3/);
+    // Por jid: solo @g.us avisa; privado y status@broadcast no.
+    assert.match(nivel.avisoSubidaNivel({ subio: true, nivel: 3 }, GID_BOT), /nivel 3/);
+    assert.equal(nivel.avisoSubidaNivel({ subio: true, nivel: 3 }, PRIVADO), null);
+    assert.equal(nivel.avisoSubidaNivel({ subio: true, nivel: 3 }, '123456789012345@lid'), null);
+    assert.equal(nivel.avisoSubidaNivel({ subio: true, nivel: 3 }, 'status@broadcast'), null);
+    assert.equal(nivel.avisoSubidaNivel({ subio: false, nivel: 3 }, true), null);
+    const r = await procesarComando('!level', ctxPrivado());
+    assert.match(r, /Nivel \d+/);
+  });
+});
